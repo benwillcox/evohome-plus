@@ -1,0 +1,13 @@
+{
+  "domain": "evohome_plus",
+  "name": "Evohome Plus",
+  "categories": ["climate.thermostats_heating"],
+  "codeowners": ["@benwillcox"],
+  "config_flow": true,
+  "documentation": "https://github.com/benwillcox/evohome-plus",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/benwillcox/evohome-plus/issues",
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

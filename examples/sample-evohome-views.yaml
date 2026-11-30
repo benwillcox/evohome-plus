@@ -1,0 +1,27 @@
+# Replace these example entity IDs with your own Evohome entities.
+views:
+  - title: Heating
+    path: heating
+    icon: mdi:radiator
+    type: sections
+    sections:
+      - type: grid
+        cards:
+          - type: custom:evohome-mode-card
+            entity: climate.evohome_controller
+            title: Heating system
+          - type: custom:evohome-mode-card
+            entity: water_heater.hot_water
+            title: Hot water
+          - type: custom:evohome-zone-card
+            entity: climate.living_room
+          - type: custom:evohome-zone-card
+            entity: climate.bedroom
+      - type: grid
+        column_span: 2
+        cards:
+          - type: custom:evohome-schedule-card
+            entities:
+              - climate.living_room
+              - climate.bedroom
+              - water_heater.hot_water
