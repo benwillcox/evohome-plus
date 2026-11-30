@@ -45,8 +45,12 @@ def load_integration():
         "homeassistant.helpers.config_validation": validation,
         "homeassistant.helpers.typing": typing,
     }
-    spec = importlib.util.spec_from_file_location("evohome_plus_test", INTEGRATION / "__init__.py")
+    spec = importlib.util.spec_from_file_location(
+        "evohome_plus_test", INTEGRATION / "__init__.py",
+        submodule_search_locations=[str(INTEGRATION)],
+    )
     module = importlib.util.module_from_spec(spec)
+    modules["evohome_plus_test"] = module
     with patch.dict(sys.modules, modules):
         spec.loader.exec_module(module)
     return module
@@ -58,6 +62,10 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         hass = types.SimpleNamespace(
             data={},
             services=types.SimpleNamespace(async_register=Mock(), async_remove=Mock()),
+            config_entries=types.SimpleNamespace(
+                async_forward_entry_setups=unittest.mock.AsyncMock(),
+                async_unload_platforms=unittest.mock.AsyncMock(return_value=True),
+            ),
         )
 
         self.assertTrue(await integration.async_setup(hass, {"evohome_plus": None}))
@@ -75,6 +83,10 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         hass = types.SimpleNamespace(
             data={},
             services=types.SimpleNamespace(async_register=Mock(), async_remove=Mock()),
+            config_entries=types.SimpleNamespace(
+                async_forward_entry_setups=unittest.mock.AsyncMock(),
+                async_unload_platforms=unittest.mock.AsyncMock(return_value=True),
+            ),
         )
         await integration.async_setup(hass, {})
         hass.services.async_register.assert_not_called()
@@ -138,11 +150,30 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             def async_create_entry(self, **kwargs):
                 return {"type": "create_entry", **kwargs}
 
+        class FakeOptionsFlow(FakeFlow):
+            pass
+
+        voluptuous = types.ModuleType("voluptuous")
+        voluptuous.Invalid = ValueError
+        voluptuous.Coerce = lambda fn: fn
+        voluptuous.Required = lambda key, **kwargs: key
+        voluptuous.Schema = lambda value: value
         module = types.ModuleType("homeassistant")
-        module.config_entries = types.SimpleNamespace(ConfigFlow=FakeFlow)
-        spec = importlib.util.spec_from_file_location("evohome_plus_flow_test", INTEGRATION / "config_flow.py")
+        module.config_entries = types.SimpleNamespace(ConfigFlow=FakeFlow, OptionsFlow=FakeOptionsFlow)
+        helpers = types.ModuleType("homeassistant.helpers")
+        helpers.selector = types.SimpleNamespace(
+            NumberSelector=lambda config: config,
+            NumberSelectorConfig=lambda **kwargs: kwargs,
+            NumberSelectorMode=types.SimpleNamespace(BOX="box"),
+        )
+        package = types.ModuleType("evohome_plus_flow_test")
+        package.__path__ = [str(INTEGRATION)]
+        spec = importlib.util.spec_from_file_location("evohome_plus_flow_test.config_flow", INTEGRATION / "config_flow.py")
         flow_module = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {"homeassistant": module}):
+        with patch.dict(sys.modules, {
+            "homeassistant": module, "homeassistant.helpers": helpers, "voluptuous": voluptuous,
+            "evohome_plus_flow_test": package,
+        }):
             spec.loader.exec_module(flow_module)
         flow = flow_module.EvohomePlusConfigFlow()
         flow.entries = []
@@ -150,6 +181,59 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await flow.async_step_user({}))["type"], "create_entry")
         flow.entries = [object()]
         self.assertEqual((await flow.async_step_user())["reason"], "already_configured")
+        options = flow.async_get_options_flow(types.SimpleNamespace(options={}))
+        form = await options.async_step_init()
+        self.assertEqual(form["data_schema"]["off_temperature"]["step"], 0.5)
+        self.assertEqual(form["data_schema"]["off_temperature"]["min"], 5)
+        self.assertEqual(form["data_schema"]["off_temperature"]["max"], 10)
+        for value in (4, 10.5, 7.1, float("nan")):
+            self.assertEqual(
+                (await options.async_step_init({"off_temperature": value}))["errors"]["base"],
+                "invalid_temperature",
+            )
+        self.assertEqual((await options.async_step_init({"off_temperature": 10}))["data"]["off_temperature"], 10)
+
+
+class OffTemperatureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sensor_reflects_options_and_notifies_on_update(self):
+        class SensorEntity:
+            async def async_added_to_hass(self):
+                pass
+
+            def async_on_remove(self, remove):
+                self.remove = remove
+
+            def async_write_ha_state(self):
+                self.writes += 1
+
+        sensor = types.ModuleType("homeassistant.components.sensor")
+        sensor.SensorEntity = SensorEntity
+        const = types.ModuleType("homeassistant.const")
+        const.UnitOfTemperature = types.SimpleNamespace(CELSIUS="°C")
+        package = types.ModuleType("evohome_plus_sensor_test")
+        package.__path__ = [str(INTEGRATION)]
+        spec = importlib.util.spec_from_file_location(
+            "evohome_plus_sensor_test.sensor", INTEGRATION / "sensor.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {
+            "homeassistant": types.ModuleType("homeassistant"),
+            "homeassistant.components": types.ModuleType("homeassistant.components"),
+            "homeassistant.components.sensor": sensor,
+            "homeassistant.const": const,
+            "evohome_plus_sensor_test": package,
+        }):
+            spec.loader.exec_module(module)
+        entry = types.SimpleNamespace(entry_id="test", options={}, add_update_listener=Mock())
+        entity = module.OffTemperatureSensor(entry)
+        entity.writes = 0
+        await entity.async_added_to_hass()
+        self.assertEqual(entity.native_value, 5)
+        entry.options = {"off_temperature": 10}
+        await entry.add_update_listener.call_args.args[0](None, entry)
+        self.assertEqual(entity.native_value, 10)
+        self.assertEqual(entity.extra_state_attributes["temperature_celsius"], 10)
+        self.assertEqual(entity.writes, 1)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ for dashboard controls and the visual schedule editor.
 
 - Read and write seven-day heating and hot-water schedules.
 - Use the companion cards to edit schedules and control modes and zones.
+- Set a shared frost-protection temperature for the zone cards' Off button.
 
 Changes affect your real heating system. Record the current schedule before
 experimenting and review changes before saving. Access relies on internal device
@@ -50,7 +51,22 @@ In **Settings > Devices & services**, choose **Add integration**, search for
 responsible for connecting to Honeywell.
 
 Alternatively, add `evohome_plus:` to `configuration.yaml` and restart Home
-Assistant.
+Assistant for schedule actions. The off-temperature setting requires the UI
+integration entry.
+
+### Zone off temperature
+
+Open **Settings > Devices & services > Evohome Plus > Configure** to set the
+shared off temperature. It defaults to **5°C** and accepts 5–10°C in 0.5°C
+steps. Evohome Plus exposes the value as a sensor for the companion cards; do
+not disable it. The setting does not change heating by itself.
+
+With the updated cards, pressing **Off** sets that temperature as a permanent
+zone override. This can still call for heat to maintain the temperature; it is
+not a complete shutdown. Changing this setting changes what Off will do for
+cards without a legacy YAML `min` value. Make sure the temperature is within
+each zone's allowed range. Existing `input_number` helpers are not
+automatically imported or deleted.
 
 ## Dashboard cards
 

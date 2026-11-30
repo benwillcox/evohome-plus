@@ -9,5 +9,22 @@
     "abort": {
       "already_configured": "Evohome Plus is already configured."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Zone off temperature",
+        "description": "Set the shared frost-protection temperature used by the Evohome Plus zone card.",
+        "data": {
+          "off_temperature": "Off temperature (°C)"
+        },
+        "data_description": {
+          "off_temperature": "5–10°C, in 0.5°C steps."
+        }
+      }
+    },
+    "error": {
+      "invalid_temperature": "Enter a temperature between 5 and 10°C in 0.5°C steps."
+    }
   }
 }
