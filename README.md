@@ -9,6 +9,8 @@ for dashboard controls and the visual schedule editor.
 - Read and write seven-day heating and hot-water schedules.
 - Use the companion cards to edit schedules and control modes and zones.
 - Set a shared frost-protection temperature for the zone cards' Off button.
+- Automatically expose each zone's current temperature as a sensor for
+  long-term statistics.
 
 Changes affect your real heating system. Record the current schedule before
 experimenting and review changes before saving. Access relies on internal device
@@ -52,7 +54,20 @@ responsible for connecting to Honeywell.
 
 Alternatively, add `evohome_plus:` to `configuration.yaml` and restart Home
 Assistant for schedule actions. The off-temperature setting requires the UI
-integration entry.
+integration entry, as do the zone temperature sensors.
+
+### Zone temperature sensors
+
+Evohome Plus creates a temperature sensor for each recognised Evohome climate
+zone, including zones that appear after startup. The sensor mirrors the
+zone's current temperature and has a stable unique ID, temperature device
+class, unit and measurement state class for long-term statistics. It uses
+the existing climate entity and does not make additional cloud requests.
+Sensors become unavailable when their source zone is unavailable.
+
+Existing template sensors are not changed or removed. The new sensors start
+their own history; they do not automatically inherit existing statistics.
+Check dashboards and automations before removing any templates.
 
 ### Zone off temperature
 

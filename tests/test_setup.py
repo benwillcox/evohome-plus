@@ -194,36 +194,53 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await options.async_step_init({"off_temperature": 10}))["data"]["off_temperature"], 10)
 
 
+def load_sensors():
+    class SensorEntity:
+        async def async_added_to_hass(self):
+            pass
+
+        def async_on_remove(self, remove):
+            self.remove = remove
+
+        def async_write_ha_state(self):
+            self.writes += 1
+
+    sensor = types.ModuleType("homeassistant.components.sensor")
+    sensor.SensorEntity = SensorEntity
+    sensor.SensorDeviceClass = types.SimpleNamespace(TEMPERATURE="temperature")
+    sensor.SensorStateClass = types.SimpleNamespace(MEASUREMENT="measurement")
+    const = types.ModuleType("homeassistant.const")
+    const.UnitOfTemperature = types.SimpleNamespace(CELSIUS="°C")
+    const.STATE_UNAVAILABLE = "unavailable"
+    const.STATE_UNKNOWN = "unknown"
+    core = types.ModuleType("homeassistant.core")
+    core.callback = lambda func: func
+    event = types.ModuleType("homeassistant.helpers.event")
+    event.TrackStates = lambda **kwargs: types.SimpleNamespace(**kwargs)
+    event.async_track_state_change_filtered = Mock()
+    package = types.ModuleType("evohome_plus_sensor_test")
+    package.__path__ = [str(INTEGRATION)]
+    spec = importlib.util.spec_from_file_location(
+        "evohome_plus_sensor_test.sensor", INTEGRATION / "sensor.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {
+        "homeassistant": types.ModuleType("homeassistant"),
+        "homeassistant.components": types.ModuleType("homeassistant.components"),
+        "homeassistant.components.sensor": sensor,
+        "homeassistant.const": const,
+        "homeassistant.core": core,
+        "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
+        "homeassistant.helpers.event": event,
+        "evohome_plus_sensor_test": package,
+    }):
+        spec.loader.exec_module(module)
+    return module
+
+
 class OffTemperatureTests(unittest.IsolatedAsyncioTestCase):
     async def test_sensor_reflects_options_and_notifies_on_update(self):
-        class SensorEntity:
-            async def async_added_to_hass(self):
-                pass
-
-            def async_on_remove(self, remove):
-                self.remove = remove
-
-            def async_write_ha_state(self):
-                self.writes += 1
-
-        sensor = types.ModuleType("homeassistant.components.sensor")
-        sensor.SensorEntity = SensorEntity
-        const = types.ModuleType("homeassistant.const")
-        const.UnitOfTemperature = types.SimpleNamespace(CELSIUS="°C")
-        package = types.ModuleType("evohome_plus_sensor_test")
-        package.__path__ = [str(INTEGRATION)]
-        spec = importlib.util.spec_from_file_location(
-            "evohome_plus_sensor_test.sensor", INTEGRATION / "sensor.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {
-            "homeassistant": types.ModuleType("homeassistant"),
-            "homeassistant.components": types.ModuleType("homeassistant.components"),
-            "homeassistant.components.sensor": sensor,
-            "homeassistant.const": const,
-            "evohome_plus_sensor_test": package,
-        }):
-            spec.loader.exec_module(module)
+        module = load_sensors()
         entry = types.SimpleNamespace(entry_id="test", options={}, add_update_listener=Mock())
         entity = module.OffTemperatureSensor(entry)
         entity.writes = 0
@@ -234,6 +251,89 @@ class OffTemperatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entity.native_value, 10)
         self.assertEqual(entity.extra_state_attributes["temperature_celsius"], 10)
         self.assertEqual(entity.writes, 1)
+
+
+class ZoneTemperatureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_updates_rename_and_unavailability(self):
+        module = load_sensors()
+        def state(entity_id, status, temp, value="heat", unit=None):
+            return types.SimpleNamespace(entity_id=entity_id, state=value, attributes={
+                "status": status, "current_temperature": temp, "friendly_name": "Living",
+                **({"temperature_unit": unit} if unit else {}),
+            })
+
+        zone = state("climate.living", {"zone_id": "123"}, 19.5)
+        controller = state("climate.controller", {"system_id": "100"}, 20)
+        states = {zone.entity_id: zone, controller.entity_id: controller}
+        hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(get=states.get, async_all=lambda domain: list(states.values())),
+            config=types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit="°C")),
+        )
+        entry = types.SimpleNamespace(entry_id="entry", options={}, async_on_unload=Mock())
+        added = []
+        await module.async_setup_entry(hass, entry, lambda entities: added.extend(entities))
+        self.assertEqual(len(added), 2)
+        sensor = added[1]
+        self.assertEqual(sensor._attr_unique_id, "zone_123_temperature")
+        self.assertEqual(sensor._attr_device_class, "temperature")
+        self.assertEqual(sensor._attr_state_class, "measurement")
+        self.assertEqual(sensor.native_unit_of_measurement, "°C")
+        self.assertEqual(sensor.native_value, 19.5)
+        self.assertEqual(sensor.name, "Living temperature")
+        self.assertTrue(sensor.available)
+        sensor.writes = 0
+        await sensor.async_added_to_hass()
+        changed = module.async_track_state_change_filtered.call_args.args[2]
+        zone.attributes["current_temperature"] = 20
+        changed(types.SimpleNamespace(data={"entity_id": zone.entity_id, "new_state": zone}))
+        self.assertEqual(sensor.native_value, 20)
+        self.assertEqual(sensor.writes, 1)
+        zone.state = "unavailable"
+        changed(types.SimpleNamespace(data={"entity_id": zone.entity_id, "new_state": zone}))
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        del states[zone.entity_id]
+        renamed = state("climate.renamed", {"zone_id": "123"}, 68, unit="°F")
+        states[renamed.entity_id] = renamed
+        changed(types.SimpleNamespace(data={"entity_id": renamed.entity_id, "new_state": renamed}))
+        self.assertEqual(len(added), 2)
+        self.assertEqual(sensor.source_entity_id, "climate.renamed")
+        self.assertEqual(sensor.native_value, 68)
+        self.assertEqual(sensor.native_unit_of_measurement, "°F")
+        self.assertEqual(sensor._attr_unique_id, "zone_123_temperature")
+        new_zone = state("climate.kitchen", {"zone_id": "456"}, 18)
+        new_zone.state = "unavailable"
+        new_zone.attributes["status"] = {}
+        states[new_zone.entity_id] = new_zone
+        changed(types.SimpleNamespace(data={"entity_id": new_zone.entity_id, "new_state": new_zone}))
+        self.assertEqual(len(added), 2)
+        new_zone.state = "heat"
+        new_zone.attributes["status"] = {"zone_id": "456"}
+        changed(types.SimpleNamespace(data={"entity_id": new_zone.entity_id, "new_state": new_zone}))
+        self.assertEqual(len(added), 3)
+        self.assertEqual(added[2]._attr_unique_id, "zone_456_temperature")
+        del states[renamed.entity_id]
+        changed(types.SimpleNamespace(data={"entity_id": renamed.entity_id, "new_state": None}))
+        self.assertFalse(sensor.available)
+        self.assertIsNone(sensor.native_value)
+        entry.async_on_unload.assert_called_once_with(
+            module.async_track_state_change_filtered.return_value.async_remove
+        )
+
+    async def test_missing_and_invalid_values_do_not_create_false_measurements(self):
+        module = load_sensors()
+        zone = types.SimpleNamespace(state="heat", attributes={"current_temperature": None})
+        hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(get=lambda entity_id: zone),
+            config=types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit="°F")),
+        )
+        sensor = module.ZoneTemperatureSensor(hass, "climate.living", "123")
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.native_unit_of_measurement, "°F")
+        for value in ("invalid", float("nan"), float("inf")):
+            zone.attributes["current_temperature"] = value
+            with self.assertLogs(module._LOGGER, level="WARNING"):
+                self.assertIsNone(sensor.native_value)
 
 
 if __name__ == "__main__":
