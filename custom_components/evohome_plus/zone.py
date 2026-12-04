@@ -10,7 +10,7 @@ from homeassistant.helpers.event import TrackStates, async_track_state_change_fi
 _LOGGER = logging.getLogger(__name__)
 
 
-def async_setup_zones(hass, entry, async_add_entities, entity_type):
+def async_setup_zones(hass, entry, async_add_entities, entity_type, source_key=None):
     """Create and update one entity per recognised climate zone."""
     entities = {}
 
@@ -22,15 +22,18 @@ def async_setup_zones(hass, entry, async_add_entities, entity_type):
         if not isinstance(status, Mapping) or not status.get("zone_id"):
             return
         zone_id = str(status["zone_id"])
-        if zone_id in entities:
-            entity = entities[zone_id]
+        key = source_key(state.entity_id, zone_id) if source_key else zone_id
+        if key is None:
+            return
+        if key in entities:
+            entity = entities[key]
             if entity.source_entity_id != state.entity_id:
                 if hass.states.get(entity.source_entity_id) is not None:
                     return
                 entity.source_entity_id = state.entity_id
             return
         entity = entity_type(hass, state.entity_id, zone_id)
-        entities[zone_id] = entity
+        entities[key] = entity
         async_add_entities([entity])
 
     @callback

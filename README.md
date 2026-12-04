@@ -80,6 +80,13 @@ direct measurement of valve or boiler demand. The sensor is unknown if either
 temperature is missing or invalid, and unavailable if the climate entity is
 unavailable. It uses the existing climate entity without additional cloud
 requests. Existing templates are not removed automatically.
+Each sensor's name and `source_entity_id` attribute identify its source
+climate entity, including its `_2` suffix where applicable. Copies of the
+same Evohome zone exposed by different integrations have separate heat-call
+sensors. Existing heat-call entity IDs are retained when possible; if multiple
+climate entities represent the same zone, check the source after upgrading.
+Heat-call sensors require their source climate entities to be registered in
+Home Assistant's entity registry.
 
 ### Zone off temperature
 

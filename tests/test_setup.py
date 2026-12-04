@@ -229,6 +229,27 @@ def load_sensors(platform="sensor"):
     event = types.ModuleType("homeassistant.helpers.event")
     event.TrackStates = lambda **kwargs: types.SimpleNamespace(**kwargs)
     event.async_track_state_change_filtered = Mock()
+
+    class FakeRegistry:
+        def __init__(self):
+            self.sources = {}
+            self.entities = {}
+
+        def async_get(self, entity_id):
+            source_id = self.sources.get(entity_id)
+            return types.SimpleNamespace(id=source_id) if source_id else None
+
+        def async_get_entity_id(self, domain, platform, unique_id):
+            return self.entities.get((domain, platform, unique_id))
+
+        def async_update_entity(self, entity_id, *, new_unique_id):
+            old_key = next(key for key, value in self.entities.items() if value == entity_id)
+            del self.entities[old_key]
+            self.entities[(old_key[0], old_key[1], new_unique_id)] = entity_id
+
+    registry = FakeRegistry()
+    entity_registry = types.ModuleType("homeassistant.helpers.entity_registry")
+    entity_registry.async_get = lambda hass: registry
     package = types.ModuleType("evohome_plus_sensor_test")
     package.__path__ = [str(INTEGRATION)]
     spec = importlib.util.spec_from_file_location(
@@ -244,9 +265,11 @@ def load_sensors(platform="sensor"):
         "homeassistant.core": core,
         "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
         "homeassistant.helpers.event": event,
+        "homeassistant.helpers.entity_registry": entity_registry,
         "evohome_plus_sensor_test": package,
     }):
         spec.loader.exec_module(module)
+    module.test_registry = registry
     return module
 
 
@@ -361,6 +384,7 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
 
         zone = state("climate.office", "123", 19, 20)
         controller = state("climate.controller", None, 18, 20)
+        module.test_registry.sources["climate.office"] = "source1"
         states = {zone.entity_id: zone, controller.entity_id: controller}
         hass = types.SimpleNamespace(
             states=types.SimpleNamespace(get=states.get, async_all=lambda domain: list(states.values())),
@@ -370,9 +394,10 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         await module.async_setup_entry(hass, entry, added.extend)
         self.assertEqual(len(added), 1)
         sensor = added[0]
-        self.assertEqual(sensor._attr_unique_id, "zone_123_heat_call")
+        self.assertEqual(sensor._attr_unique_id, "zone_registry_source1_heat_call")
         self.assertEqual(sensor._attr_device_class, "heat")
-        self.assertEqual(sensor.name, "Office call for heat")
+        self.assertEqual(sensor.name, "Office call for heat (climate.office)")
+        self.assertEqual(sensor.extra_state_attributes["source_entity_id"], "climate.office")
         self.assertTrue(sensor.is_on)
         sensor.writes = 0
         await sensor.async_added_to_hass()
@@ -388,17 +413,20 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sensor.available)
         self.assertIsNone(sensor.is_on)
         del states[zone.entity_id]
+        del module.test_registry.sources[zone.entity_id]
         renamed = state("climate.renamed", "123", "19", "20")
+        module.test_registry.sources[renamed.entity_id] = "source1"
         states[renamed.entity_id] = renamed
         changed(types.SimpleNamespace(data={"entity_id": renamed.entity_id, "new_state": renamed}))
         self.assertEqual(len(added), 1)
         self.assertEqual(sensor.source_entity_id, renamed.entity_id)
         self.assertTrue(sensor.is_on)
         new_zone = state("climate.kitchen", "456", 21, 20)
+        module.test_registry.sources[new_zone.entity_id] = "source2"
         states[new_zone.entity_id] = new_zone
         changed(types.SimpleNamespace(data={"entity_id": new_zone.entity_id, "new_state": new_zone}))
         self.assertEqual(len(added), 2)
-        self.assertEqual(added[1]._attr_unique_id, "zone_456_heat_call")
+        self.assertEqual(added[1]._attr_unique_id, "zone_registry_source2_heat_call")
         self.assertFalse(added[1].is_on)
         del states[renamed.entity_id]
         changed(types.SimpleNamespace(data={"entity_id": renamed.entity_id, "new_state": None}))
@@ -414,7 +442,7 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
             "current_temperature": 19, "temperature": 20,
         })
         hass = types.SimpleNamespace(states=types.SimpleNamespace(get=lambda entity_id: zone))
-        sensor = module.ZoneHeatCallSensor(hass, "climate.office", "123")
+        sensor = module.ZoneHeatCallSensor(hass, "climate.office", "test")
         for attribute in ("current_temperature", "temperature"):
             for value in (None, "invalid", float("nan"), float("inf")):
                 zone.attributes[attribute] = value
@@ -427,6 +455,84 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         zone.state = "unknown"
         self.assertFalse(sensor.available)
         self.assertIsNone(sensor.is_on)
+
+    async def test_copied_zone_sources_and_legacy_migration(self):
+        module = load_sensors("binary_sensor")
+        registry = module.test_registry
+        registry.sources = {"climate.office": "first", "climate.office_2": "second"}
+        legacy_key = ("binary_sensor", "evohome_plus", "zone_123_heat_call")
+        registry.entities[legacy_key] = "binary_sensor.office_call_for_heat"
+
+        def state(entity_id, current):
+            return types.SimpleNamespace(
+                entity_id=entity_id, state="heat",
+                attributes={"status": {"zone_id": "123"}, "friendly_name": "Office",
+                            "current_temperature": current, "temperature": 20},
+            )
+
+        first = state("climate.office", 19)
+        second = state("climate.office_2", 21)
+        states = {first.entity_id: first, second.entity_id: second}
+        hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(get=states.get, async_all=lambda domain: list(states.values())),
+        )
+        entry = types.SimpleNamespace(async_on_unload=Mock())
+        added = []
+        await module.async_setup_entry(hass, entry, added.extend)
+        self.assertEqual(len(added), 2)
+        self.assertEqual(added[0]._attr_unique_id, "zone_registry_first_heat_call")
+        self.assertEqual(added[1]._attr_unique_id, "zone_registry_second_heat_call")
+        self.assertEqual(added[0].name, "Office call for heat (climate.office)")
+        self.assertEqual(added[1].name, "Office call for heat (climate.office_2)")
+        self.assertTrue(added[0].is_on)
+        self.assertFalse(added[1].is_on)
+        self.assertEqual(
+            registry.entities[("binary_sensor", "evohome_plus", added[0]._attr_unique_id)],
+            "binary_sensor.office_call_for_heat",
+        )
+        self.assertNotIn(legacy_key, registry.entities)
+
+        for sensor in added:
+            sensor.writes = 0
+            await sensor.async_added_to_hass()
+        changed = module.zone_helpers.async_track_state_change_filtered.call_args.args[2]
+        second.attributes["current_temperature"] = 18
+        changed(types.SimpleNamespace(data={"entity_id": second.entity_id, "new_state": second}))
+        self.assertTrue(added[1].is_on)
+        self.assertEqual((added[0].writes, added[1].writes), (0, 1))
+
+        registry.entities[("binary_sensor", "evohome_plus", added[1]._attr_unique_id)] = (
+            "binary_sensor.office_2_call_for_heat"
+        )
+        states = {second.entity_id: second, first.entity_id: first}
+        reloaded = []
+        await module.async_setup_entry(hass, entry, reloaded.extend)
+        self.assertEqual(
+            {sensor.source_entity_id: sensor._attr_unique_id for sensor in reloaded},
+            {"climate.office": "zone_registry_first_heat_call",
+             "climate.office_2": "zone_registry_second_heat_call"},
+        )
+
+    async def test_source_registration_after_discovery(self):
+        module = load_sensors("binary_sensor")
+        zone = types.SimpleNamespace(
+            entity_id="climate.office", state="heat",
+            attributes={"status": {"zone_id": "123"}, "current_temperature": 19, "temperature": 20},
+        )
+        states = {zone.entity_id: zone}
+        hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(get=states.get, async_all=lambda domain: list(states.values())),
+        )
+        entry = types.SimpleNamespace(async_on_unload=Mock())
+        added = []
+        with self.assertLogs(module._LOGGER, level="WARNING"):
+            await module.async_setup_entry(hass, entry, added.extend)
+        self.assertEqual(added, [])
+        module.test_registry.sources[zone.entity_id] = "source1"
+        changed = module.zone_helpers.async_track_state_change_filtered.call_args.args[2]
+        changed(types.SimpleNamespace(data={"entity_id": zone.entity_id, "new_state": zone}))
+        self.assertEqual(len(added), 1)
+        self.assertTrue(added[0].is_on)
 
 
 if __name__ == "__main__":

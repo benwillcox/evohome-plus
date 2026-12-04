@@ -1,14 +1,43 @@
 """Expose estimated heat calls for Evohome zones."""
 
+import logging
+
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 
 from . import zone as zone_helpers
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    zone_helpers.async_setup_zones(hass, entry, async_add_entities, ZoneHeatCallSensor)
+    registry = er.async_get(hass)
+    missing_sources = set()
+
+    def source_key(entity_id, zone_id):
+        source = registry.async_get(entity_id)
+        if source is None:
+            if entity_id not in missing_sources:
+                _LOGGER.warning("Cannot create heat-call sensor: %s is not in the entity registry", entity_id)
+                missing_sources.add(entity_id)
+            return None
+        missing_sources.discard(entity_id)
+        return f"registry_{source.id}"
+
+    def create_sensor(hass, entity_id, zone_id):
+        key = source_key(entity_id, zone_id)
+        unique_id = f"zone_{key}_heat_call"
+        legacy_id = registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, f"zone_{zone_id}_heat_call"
+        )
+        if legacy_id and not registry.async_get_entity_id("binary_sensor", DOMAIN, unique_id):
+            registry.async_update_entity(legacy_id, new_unique_id=unique_id)
+        return ZoneHeatCallSensor(hass, entity_id, unique_id)
+
+    zone_helpers.async_setup_zones(hass, entry, async_add_entities, create_sensor, source_key)
 
 
 class ZoneHeatCallSensor(BinarySensorEntity):
@@ -17,17 +46,21 @@ class ZoneHeatCallSensor(BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.HEAT
     _attr_should_poll = False
 
-    def __init__(self, hass, entity_id, zone_id):
+    def __init__(self, hass, entity_id, unique_id):
         self.hass = hass
         self.source_entity_id = entity_id
-        self._attr_unique_id = f"zone_{zone_id}_heat_call"
+        self._attr_unique_id = unique_id
         self._added = False
 
     @property
     def name(self):
         state = self.hass.states.get(self.source_entity_id)
         zone_name = state.attributes.get("friendly_name") if state else None
-        return f"{zone_name or self.source_entity_id} call for heat"
+        return f"{zone_name or self.source_entity_id} call for heat ({self.source_entity_id})"
+
+    @property
+    def extra_state_attributes(self):
+        return {"source_entity_id": self.source_entity_id}
 
     @property
     def available(self):
