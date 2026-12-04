@@ -408,13 +408,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Enable schedule actions for a UI configuration entry."""
     _register_services(hass)
-    await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
+    await hass.config_entries.async_forward_entry_setups(entry, ["sensor", "binary_sensor"])
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Remove actions unless YAML configuration still requires them."""
-    if not await hass.config_entries.async_unload_platforms(entry, ["sensor"]):
+    if not await hass.config_entries.async_unload_platforms(entry, ["sensor", "binary_sensor"]):
         return False
     if not hass.data[DOMAIN]["yaml"]:
         hass.services.async_remove(DOMAIN, "get_schedule")

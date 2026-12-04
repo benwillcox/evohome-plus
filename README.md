@@ -11,6 +11,8 @@ for dashboard controls and the visual schedule editor.
 - Set a shared frost-protection temperature for the zone cards' Off button.
 - Automatically expose each zone's current temperature as a sensor for
   long-term statistics.
+- Expose a binary sensor for each zone indicating when its temperature is
+  below its target.
 
 Changes affect your real heating system. Record the current schedule before
 experimenting and review changes before saving. Access relies on internal device
@@ -54,7 +56,7 @@ responsible for connecting to Honeywell.
 
 Alternatively, add `evohome_plus:` to `configuration.yaml` and restart Home
 Assistant for schedule actions. The off-temperature setting requires the UI
-integration entry, as do the zone temperature sensors.
+integration entry, as do the zone temperature and heat-call sensors.
 
 ### Zone temperature sensors
 
@@ -68,6 +70,16 @@ Sensors become unavailable when their source zone is unavailable.
 Existing template sensors are not changed or removed. The new sensors start
 their own history; they do not automatically inherit existing statistics.
 Check dashboards and automations before removing any templates.
+
+### Zone heat-call sensors
+
+Each recognised zone also gets a binary sensor that is on when the current
+temperature is below the target, and off when it is equal to or above it.
+This matches a temperature-comparison template: it is an estimate, not a
+direct measurement of valve or boiler demand. The sensor is unknown if either
+temperature is missing or invalid, and unavailable if the climate entity is
+unavailable. It uses the existing climate entity without additional cloud
+requests. Existing templates are not removed automatically.
 
 ### Zone off temperature
 

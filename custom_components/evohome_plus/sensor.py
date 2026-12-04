@@ -1,59 +1,16 @@
 """Expose the off setting and current Evohome zone temperatures."""
 
-import logging
-import math
-from collections.abc import Mapping
-
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, UnitOfTemperature
 from homeassistant.core import callback
-from homeassistant.helpers.event import TrackStates, async_track_state_change_filtered
 
 from .const import DEFAULT_OFF_TEMPERATURE, OFF_TEMPERATURE
-
-_LOGGER = logging.getLogger(__name__)
+from . import zone as zone_helpers
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    sensors = {}
-
-    @callback
-    def update_zone(state):
-        if state is None:
-            return
-        status = state.attributes.get("status")
-        if not isinstance(status, Mapping) or not status.get("zone_id"):
-            return
-        zone_id = str(status["zone_id"])
-        if zone_id in sensors:
-            sensor = sensors[zone_id]
-            if sensor.source_entity_id != state.entity_id:
-                if hass.states.get(sensor.source_entity_id) is not None:
-                    return
-                sensor.source_entity_id = state.entity_id
-            return
-        sensor = ZoneTemperatureSensor(hass, state.entity_id, zone_id)
-        sensors[zone_id] = sensor
-        async_add_entities([sensor])
-
-    @callback
-    def climate_changed(event):
-        state = event.data["new_state"]
-        entity_id = event.data["entity_id"]
-        update_zone(state)
-        for sensor in sensors.values():
-            if sensor.source_entity_id == entity_id:
-                sensor.update_from_source()
-
-    tracker = async_track_state_change_filtered(
-        hass,
-        TrackStates(all_states=False, entities=set(), domains={"climate"}),
-        climate_changed,
-    )
-    entry.async_on_unload(tracker.async_remove)
     async_add_entities([OffTemperatureSensor(entry)])
-    for state in hass.states.async_all("climate"):
-        update_zone(state)
+    zone_helpers.async_setup_zones(hass, entry, async_add_entities, ZoneTemperatureSensor)
 
 
 class ZoneTemperatureSensor(SensorEntity):
@@ -92,18 +49,7 @@ class ZoneTemperatureSensor(SensorEntity):
         state = self.hass.states.get(self.source_entity_id)
         if not self.available or state is None:
             return None
-        value = state.attributes.get("current_temperature")
-        if value is None:
-            return None
-        try:
-            temperature = float(value)
-        except (TypeError, ValueError):
-            _LOGGER.warning("Invalid current temperature for %s: %r", self.source_entity_id, value)
-            return None
-        if not math.isfinite(temperature):
-            _LOGGER.warning("Invalid current temperature for %s: %r", self.source_entity_id, value)
-            return None
-        return temperature
+        return zone_helpers.zone_temperature(state, self.source_entity_id, "current_temperature")
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
