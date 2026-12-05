@@ -13,6 +13,8 @@ for dashboard controls and the visual schedule editor.
   long-term statistics.
 - Expose a binary sensor for each zone indicating when its temperature is
   below its target.
+- Optionally cycle hot-water circulation pumps while their Evohome hot water
+  is on and the system is not away.
 
 Changes affect your real heating system. Record the current schedule before
 experimenting and review changes before saving. Access relies on internal device
@@ -56,7 +58,44 @@ responsible for connecting to Honeywell.
 
 Alternatively, add `evohome_plus:` to `configuration.yaml` and restart Home
 Assistant for schedule actions. The off-temperature setting requires the UI
-integration entry, as do the zone temperature and heat-call sensors.
+integration entry, as do the zone sensors and circulation-pump controls.
+
+### Hot-water circulation pumps
+
+Open **Settings > Devices & services > Evohome Plus > Configure** and select
+**Add circulation pump**. For each property, choose its Evohome hot-water
+entity, its Evohome system controller, and the pump relay's `switch` entity.
+Give it a name and set the run duration and start-to-start interval in whole
+minutes (for example, 5 minutes every 60 minutes). The interval must exceed
+the run time. Add as many separate pumps as needed; a relay can belong to
+only one pump configuration. Edit, disable, or remove pumps from the same
+configuration menu. Removing or disabling a configuration attempts to turn
+its relay off.
+
+Each pump also has a status sensor explaining whether it is running, waiting,
+disabled, blocked by the hot-water or system state, or reporting a switch
+error. Its attributes identify the selected entities.
+
+The first cycle starts immediately when enabled and eligible, including after
+a Home Assistant restart or configuration change. Subsequent cycles start at
+the selected interval. The relay is turned off between runs. Eligibility
+requires the hot-water entity's `status.state_status.state` to be `On` and
+the controller's `status.system_mode_status.mode` to be a recognised mode
+other than Away. This includes scheduled-on periods and on overrides, not
+simply the water-heater entity's `auto` mode. Check the attributes in
+**Developer tools > States** for custom Evohome integrations. Unknown,
+unavailable, or missing status stops cycling and triggers an attempt to turn
+the relay off. Changes made at the controller may be delayed by Evohome's
+cloud polling.
+
+This feature is for convenience, not Legionella control. Confirm an appropriate
+circulation strategy and electrical installation with qualified professionals.
+Home Assistant cannot guarantee an off command reaches a disconnected relay,
+or run its timer during an outage: configure an independent device-side
+maximum-on timer or other suitable hardware safeguard. If a switch command
+fails, the integration logs the error and retries while it remains loaded.
+Home Assistant's recorded entity IDs should be updated in the pump settings
+if the selected entities are renamed.
 
 ### Zone temperature sensors
 

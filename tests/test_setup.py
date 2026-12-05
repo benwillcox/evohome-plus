@@ -1,11 +1,12 @@
 """Focused tests for Evohome Plus registration without a Home Assistant install."""
 
+import asyncio
 import importlib.util
 from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 INTEGRATION = Path(__file__).resolve().parents[1] / "custom_components" / "evohome_plus"
@@ -45,6 +46,9 @@ def load_integration():
         "homeassistant.helpers.config_validation": validation,
         "homeassistant.helpers.typing": typing,
     }
+    pump = types.ModuleType("evohome_plus_test.pump")
+    pump.CirculationPump = Mock()
+    modules["evohome_plus_test.pump"] = pump
     spec = importlib.util.spec_from_file_location(
         "evohome_plus_test", INTEGRATION / "__init__.py",
         submodule_search_locations=[str(INTEGRATION)],
@@ -57,8 +61,32 @@ def load_integration():
 
 
 class SetupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pumps_start_reload_and_stop_with_entry(self):
+        integration = load_integration()
+        pump = types.SimpleNamespace(async_start=AsyncMock(), async_stop=AsyncMock())
+        integration.CirculationPump.return_value = pump
+        entry = types.SimpleNamespace(
+            options={"circulation_pumps": {"abc": {"name": "Home"}}},
+            entry_id="test", async_on_unload=Mock(), add_update_listener=Mock(),
+        )
+        hass = types.SimpleNamespace(
+            data={}, services=types.SimpleNamespace(async_register=Mock(), async_remove=Mock()),
+            config_entries=types.SimpleNamespace(
+                async_forward_entry_setups=AsyncMock(), async_unload_platforms=AsyncMock(return_value=True),
+                async_reload=AsyncMock(),
+            ),
+        )
+        await integration.async_setup(hass, {})
+        await integration.async_setup_entry(hass, entry)
+        pump.async_start.assert_awaited_once()
+        await entry.add_update_listener.call_args.args[0](hass, entry)
+        hass.config_entries.async_reload.assert_awaited_once_with("test")
+        await integration.async_unload_entry(hass, entry)
+        pump.async_stop.assert_awaited_once()
+
     async def test_yaml_registers_schedule_actions_once(self):
         integration = load_integration()
+        entry = types.SimpleNamespace(options={}, entry_id="test", async_on_unload=Mock(), add_update_listener=Mock())
         hass = types.SimpleNamespace(
             data={},
             services=types.SimpleNamespace(async_register=Mock(), async_remove=Mock()),
@@ -73,13 +101,13 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
             [call.args[:2] for call in hass.services.async_register.call_args_list],
             [("evohome_plus", "get_schedule"), ("evohome_plus", "set_schedule")],
         )
-        await integration.async_setup_entry(hass, object())
+        await integration.async_setup_entry(hass, entry)
         self.assertEqual(
             hass.config_entries.async_forward_entry_setups.call_args.args[1],
             ["sensor", "binary_sensor"],
         )
         self.assertEqual(hass.services.async_register.call_count, 2)
-        await integration.async_unload_entry(hass, object())
+        await integration.async_unload_entry(hass, entry)
         self.assertEqual(
             hass.config_entries.async_unload_platforms.call_args.args[1],
             ["sensor", "binary_sensor"],
@@ -88,6 +116,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ui_entry_registers_unloads_and_reloads_services(self):
         integration = load_integration()
+        entry = types.SimpleNamespace(options={}, entry_id="test", async_on_unload=Mock(), add_update_listener=Mock())
         hass = types.SimpleNamespace(
             data={},
             services=types.SimpleNamespace(async_register=Mock(), async_remove=Mock()),
@@ -98,11 +127,11 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         )
         await integration.async_setup(hass, {})
         hass.services.async_register.assert_not_called()
-        await integration.async_setup_entry(hass, object())
+        await integration.async_setup_entry(hass, entry)
         self.assertEqual(hass.services.async_register.call_count, 2)
-        await integration.async_unload_entry(hass, object())
+        await integration.async_unload_entry(hass, entry)
         self.assertEqual(hass.services.async_remove.call_count, 2)
-        await integration.async_setup_entry(hass, object())
+        await integration.async_setup_entry(hass, entry)
         self.assertEqual(hass.services.async_register.call_count, 4)
 
 
@@ -155,6 +184,9 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             def async_show_form(self, **kwargs):
                 return {"type": "form", **kwargs}
 
+            def async_show_menu(self, **kwargs):
+                return {"type": "menu", **kwargs}
+
             def async_create_entry(self, **kwargs):
                 return {"type": "create_entry", **kwargs}
 
@@ -173,6 +205,11 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             NumberSelector=lambda config: config,
             NumberSelectorConfig=lambda **kwargs: kwargs,
             NumberSelectorMode=types.SimpleNamespace(BOX="box"),
+            EntitySelector=lambda config: config,
+            EntitySelectorConfig=lambda **kwargs: kwargs,
+            BooleanSelector=lambda: bool,
+            SelectSelector=lambda config: config,
+            SelectSelectorConfig=lambda **kwargs: kwargs,
         )
         package = types.ModuleType("evohome_plus_flow_test")
         package.__path__ = [str(INTEGRATION)]
@@ -190,16 +227,204 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         flow.entries = [object()]
         self.assertEqual((await flow.async_step_user())["reason"], "already_configured")
         options = flow.async_get_options_flow(types.SimpleNamespace(options={}))
-        form = await options.async_step_init()
+        form = await options.async_step_off_temperature()
         self.assertEqual(form["data_schema"]["off_temperature"]["step"], 0.5)
         self.assertEqual(form["data_schema"]["off_temperature"]["min"], 5)
         self.assertEqual(form["data_schema"]["off_temperature"]["max"], 10)
         for value in (4, 10.5, 7.1, float("nan")):
             self.assertEqual(
-                (await options.async_step_init({"off_temperature": value}))["errors"]["base"],
+                (await options.async_step_off_temperature({"off_temperature": value}))["errors"]["base"],
                 "invalid_temperature",
             )
-        self.assertEqual((await options.async_step_init({"off_temperature": 10}))["data"]["off_temperature"], 10)
+        self.assertEqual((await options.async_step_off_temperature({"off_temperature": 10}))["data"]["off_temperature"], 10)
+
+        config = {"name": "Home", "water_heater": "water_heater.home", "controller": "climate.home",
+                  "relay": "switch.pump", "run_minutes": 5, "interval_minutes": 60, "enabled": True}
+        self.assertEqual((await options.async_step_init())["menu_options"], ["off_temperature", "add_pump"])
+        self.assertEqual((await options.async_step_add_pump())["step_id"], "pump")
+        for invalid in ({**config, "interval_minutes": 5}, {**config, "run_minutes": 0}):
+            self.assertEqual((await options.async_step_pump(invalid))["errors"]["base"], "invalid_pump")
+        result = await options.async_step_pump(config)
+        pumps = result["data"]["circulation_pumps"]
+        first_id = next(iter(pumps))
+        options._entry.options = {"off_temperature": 7, "circulation_pumps": pumps}
+        self.assertEqual((await options.async_step_add_pump(config))["errors"]["base"], "duplicate_relay")
+        second = {**config, "name": "Other", "water_heater": "water_heater.other", "relay": "switch.other"}
+        result = await options.async_step_add_pump(second)
+        pumps = result["data"]["circulation_pumps"]
+        self.assertEqual(len(pumps), 2)
+        options._entry.options = result["data"]
+        await options.async_step_edit_pump({"pump": first_id})
+        result = await options.async_step_pump({**config, "run_minutes": 10})
+        self.assertEqual(result["data"]["circulation_pumps"][first_id]["run_minutes"], 10)
+        options._entry.options = result["data"]
+        await options.async_step_remove_pump({"pump": first_id})
+        result = await options.async_step_confirm_remove({})
+        self.assertEqual(len(result["data"]["circulation_pumps"]), 1)
+        self.assertEqual(result["data"]["off_temperature"], 7)
+
+
+def load_pump():
+    core = types.ModuleType("homeassistant.core")
+    core.callback = lambda func: func
+    const = types.ModuleType("homeassistant.const")
+    const.STATE_UNAVAILABLE = "unavailable"
+    const.STATE_UNKNOWN = "unknown"
+    exceptions = types.ModuleType("homeassistant.exceptions")
+    exceptions.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
+    event = types.ModuleType("homeassistant.helpers.event")
+    event.async_call_later = Mock(return_value=Mock())
+    event.async_track_state_change_event = Mock(return_value=Mock())
+    package = types.ModuleType("evohome_plus_pump_test")
+    package.__path__ = [str(INTEGRATION)]
+    spec = importlib.util.spec_from_file_location("evohome_plus_pump_test.pump", INTEGRATION / "pump.py")
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {
+        "homeassistant": types.ModuleType("homeassistant"),
+        "homeassistant.core": core,
+        "homeassistant.const": const,
+        "homeassistant.exceptions": exceptions,
+        "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
+        "homeassistant.helpers.event": event,
+        "evohome_plus_pump_test": package,
+    }):
+        spec.loader.exec_module(module)
+    module.test_error = exceptions.HomeAssistantError
+    return module
+
+
+class CirculationPumpTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.module = load_pump()
+        self.config = {
+            "name": "Home", "water_heater": "water_heater.home", "controller": "climate.home",
+            "relay": "switch.pump", "run_minutes": 5, "interval_minutes": 60, "enabled": True,
+        }
+        self.states = {
+            "water_heater.home": types.SimpleNamespace(state="auto", attributes={
+                "status": {"state_status": {"state": "On", "mode": "FollowSchedule"}}}),
+            "climate.home": types.SimpleNamespace(state="heat", attributes={
+                "status": {"system_mode_status": {"mode": "Auto"}}}),
+            "switch.pump": types.SimpleNamespace(state="off", attributes={}),
+        }
+        async def service(domain, action, data, blocking):
+            self.states[data["entity_id"]].state = "on" if action == "turn_on" else "off"
+        self.service = AsyncMock(side_effect=service)
+        self.hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(get=self.states.get),
+            services=types.SimpleNamespace(async_call=self.service),
+            async_create_task=asyncio.create_task,
+        )
+
+    async def test_cycles_and_stops_for_off_away_and_unknown(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        await pump.async_start()
+        self.assertEqual(pump.status, "running")
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_on"))
+        self.assertAlmostEqual(self.module.async_call_later.call_args.args[1], 300, delta=1)
+        pump._end = 0
+        pump._next_start -= 300
+        await pump._reconcile()
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_off"))
+        self.assertEqual(pump.status, "waiting")
+        self.assertAlmostEqual(self.module.async_call_later.call_args.args[1], 3300, delta=1)
+        pump._next_start = 0
+        await pump._reconcile()
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_on"))
+        self.states["water_heater.home"].attributes["status"]["state_status"]["state"] = "Off"
+        await pump._reconcile()
+        self.assertEqual(pump.status, "hot_water_off")
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_off"))
+        self.states["water_heater.home"].attributes["status"]["state_status"]["state"] = "On"
+        self.states["climate.home"].attributes["status"]["system_mode_status"]["mode"] = "Away"
+        count = self.service.call_count
+        await pump._reconcile()
+        self.assertEqual(self.service.call_count, count)
+        self.assertEqual(pump.status, "away")
+        self.states["climate.home"].attributes["status"]["system_mode_status"]["mode"] = "Auto"
+        await pump._reconcile()
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_on"))
+        self.states["water_heater.home"].state = "unavailable"
+        await pump._reconcile()
+        self.assertEqual(pump.status, "source_unavailable")
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_off"))
+        await pump.async_stop()
+
+    async def test_unavailable_relay_stops_and_retries_failed_off(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        await pump.async_start()
+        self.states["switch.pump"].state = "unavailable"
+        self.service.side_effect = self.module.test_error("offline")
+        with self.assertLogs(self.module._LOGGER, level="ERROR"):
+            await pump._reconcile()
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_off"))
+        self.assertEqual(pump.status, "switch_error")
+        self.assertEqual(self.module.async_call_later.call_args.args[1], 30)
+        self.service.side_effect = None
+        await pump._reconcile()
+        self.assertFalse(pump._running)
+        await pump.async_stop()
+
+    async def test_source_change_during_switch_on_turns_pump_back_off(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def service(domain, action, data, blocking):
+            if action == "turn_on":
+                started.set()
+                await release.wait()
+            self.states[data["entity_id"]].state = "on" if action == "turn_on" else "off"
+
+        self.service.side_effect = service
+        start = asyncio.create_task(pump.async_start())
+        await started.wait()
+        self.states["water_heater.home"].attributes["status"]["state_status"]["state"] = "Off"
+        pump._changed(None)
+        release.set()
+        await start
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self.assertEqual(self.states["switch.pump"].state, "off")
+        self.assertEqual(pump.status, "hot_water_off")
+        await pump.async_stop()
+
+    async def test_two_pumps_and_manual_override(self):
+        other = {**self.config, "name": "Other", "water_heater": "water_heater.other",
+                 "controller": "climate.other", "relay": "switch.other"}
+        self.states.update({
+            "water_heater.other": types.SimpleNamespace(state="on", attributes={
+                "status": {"state_status": {"state": "On", "mode": "TemporaryOverride"}}}),
+            "climate.other": types.SimpleNamespace(state="heat", attributes={
+                "status": {"system_mode_status": {"mode": "AutoWithEco"}}}),
+            "switch.other": types.SimpleNamespace(state="off", attributes={}),
+        })
+        first = self.module.CirculationPump(self.hass, self.config)
+        second = self.module.CirculationPump(self.hass, other)
+        await first.async_start()
+        await second.async_start()
+        self.states["water_heater.home"].attributes["status"]["state_status"]["state"] = "Off"
+        await first._reconcile()
+        self.assertEqual(self.states["switch.pump"].state, "off")
+        self.assertEqual(self.states["switch.other"].state, "on")
+        await first.async_stop()
+        await second.async_stop()
+        self.assertEqual(self.states["switch.other"].state, "off")
+
+    async def test_unknown_status_and_switch_failures_are_safe(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        self.states["water_heater.home"].attributes["status"] = {}
+        await pump.async_start()
+        self.service.assert_not_called()
+        self.states["water_heater.home"].attributes["status"] = {"state_status": {"state": "On"}}
+        self.service.side_effect = self.module.test_error("offline")
+        with self.assertLogs(self.module._LOGGER, level="ERROR"):
+            await pump._reconcile()
+        self.assertTrue(pump._running)
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_off"))
+        self.assertEqual(self.module.async_call_later.call_args.args[1], 30)
+        self.service.side_effect = None
+        await pump.async_stop()
 
 
 def load_sensors(platform="sensor"):
@@ -287,6 +512,23 @@ class OffTemperatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entity.extra_state_attributes["temperature_celsius"], 10)
         self.assertEqual(entity.writes, 1)
 
+    async def test_pump_status_sensor_updates_and_identifies_sources(self):
+        module = load_sensors()
+        pump = types.SimpleNamespace(
+            config={"name": "Home", "relay": "switch.pump", "water_heater": "water_heater.home",
+                    "controller": "climate.home"},
+            status="waiting", update_status=None,
+        )
+        sensor = module.CirculationPumpStatusSensor("pump1", pump)
+        sensor.writes = 0
+        await sensor.async_added_to_hass()
+        self.assertEqual(sensor.native_value, "waiting")
+        self.assertEqual(sensor.extra_state_attributes["pump_relay"], "switch.pump")
+        pump.status = "running"
+        pump.update_status()
+        self.assertEqual(sensor.native_value, "running")
+        self.assertEqual(sensor.writes, 1)
+
 
 class ZoneTemperatureTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery_updates_rename_and_unavailability(self):
@@ -301,6 +543,7 @@ class ZoneTemperatureTests(unittest.IsolatedAsyncioTestCase):
         controller = state("climate.controller", {"system_id": "100"}, 20)
         states = {zone.entity_id: zone, controller.entity_id: controller}
         hass = types.SimpleNamespace(
+            data={},
             states=types.SimpleNamespace(get=states.get, async_all=lambda domain: list(states.values())),
             config=types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit="°C")),
         )

@@ -4,13 +4,47 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, UnitOfTemperature
 from homeassistant.core import callback
 
-from .const import DEFAULT_OFF_TEMPERATURE, OFF_TEMPERATURE
+from .const import DEFAULT_OFF_TEMPERATURE, DOMAIN, OFF_TEMPERATURE
 from . import zone as zone_helpers
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([OffTemperatureSensor(entry)])
     zone_helpers.async_setup_zones(hass, entry, async_add_entities, ZoneTemperatureSensor)
+    pumps = hass.data.get(DOMAIN, {}).get("pumps", {})
+    async_add_entities([CirculationPumpStatusSensor(key, pump) for key, pump in pumps.items()])
+
+
+class CirculationPumpStatusSensor(SensorEntity):
+    """Expose why a configured circulation pump is running or idle."""
+
+    _attr_should_poll = False
+    _attr_icon = "mdi:pump"
+
+    def __init__(self, key, pump):
+        self._pump = pump
+        self._attr_unique_id = f"circulation_pump_{key}_status"
+        self._attr_name = f"{pump.config['name']} circulation pump status"
+
+    @property
+    def native_value(self):
+        return self._pump.status
+
+    @property
+    def extra_state_attributes(self):
+        return {
+            "pump_relay": self._pump.config["relay"],
+            "water_heater": self._pump.config["water_heater"],
+            "controller": self._pump.config["controller"],
+        }
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._pump.update_status = self.async_write_ha_state
+
+    async def async_will_remove_from_hass(self):
+        self._pump.update_status = None
+        await super().async_will_remove_from_hass()
 
 
 class ZoneTemperatureSensor(SensorEntity):

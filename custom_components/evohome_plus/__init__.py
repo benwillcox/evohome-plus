@@ -21,7 +21,8 @@ from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .const import DOMAIN, PUMPS
+from .pump import CirculationPump
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -408,14 +409,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Enable schedule actions for a UI configuration entry."""
     _register_services(hass)
+    pumps = {key: CirculationPump(hass, config)
+             for key, config in entry.options.get(PUMPS, {}).items()}
+    hass.data[DOMAIN]["pumps"] = pumps
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor", "binary_sensor"])
+    for pump in pumps.values():
+        await pump.async_start()
+    entry.async_on_unload(entry.add_update_listener(_reload_entry))
     return True
+
+
+async def _reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Remove actions unless YAML configuration still requires them."""
     if not await hass.config_entries.async_unload_platforms(entry, ["sensor", "binary_sensor"]):
         return False
+    for pump in hass.data[DOMAIN].pop("pumps", {}).values():
+        await pump.async_stop()
     if not hass.data[DOMAIN]["yaml"]:
         hass.services.async_remove(DOMAIN, "get_schedule")
         hass.services.async_remove(DOMAIN, "set_schedule")
