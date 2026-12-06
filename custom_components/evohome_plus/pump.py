@@ -231,10 +231,9 @@ class CirculationPump:
             relay_available = relay is not None and relay.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
             if not eligible or not relay_available:
                 self._next_start = None
-                if self._running or relay is None or relay.state != "off":
+                if self._running:
                     if not await self._switch(False):
-                        if self._running:
-                            self._end = 0
+                        self._end = 0
                         self._schedule(30)
                         return
                 self._running = False
@@ -263,10 +262,6 @@ class CirculationPump:
                 now = asyncio.get_running_loop().time()
                 self._end = now + self.config["run_minutes"] * 60
                 self._next_start = now + self.config["interval_minutes"] * 60
-            elif not self._running and relay.state != "off":
-                if not await self._switch(False):
-                    self._schedule(30)
-                    return
             self._schedule((self._end if self._running else self._next_start) - now)
 
     async def async_stop(self):
@@ -280,6 +275,5 @@ class CirculationPump:
                 self._cancel_timer()
                 self._cancel_timer = None
                 self._next_action = None
-            relay = self.hass.states.get(self.config["relay"])
-            if self._running or relay is None or relay.state != "off":
+            if self._running:
                 await self._switch(False)

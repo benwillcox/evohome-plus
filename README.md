@@ -77,8 +77,8 @@ does not. Existing pump configurations continue to follow the hot-water
 schedule. Add as many separate pumps as needed; a relay can belong to
 only one pump configuration. Expand a pump's section to edit, disable, or mark
 it for removal. Removal requires confirmation. Closing the dialog discards
-unsaved changes. Removing or disabling a configuration attempts to turn its
-relay off.
+unsaved changes. Removing or disabling a configuration attempts to stop an
+automatic run.
 
 Each pump also has a status sensor explaining whether it is running, waiting,
 disabled, blocked by the hot-water or system state, or reporting a switch
@@ -99,7 +99,13 @@ Home Assistant's logger configuration.
 
 The first cycle starts immediately when enabled and eligible, including after
 a Home Assistant restart or configuration change. Subsequent cycles start at
-the selected interval. The relay is turned off between runs. Eligibility
+the selected interval. The integration turns off its automatic run at the end
+of each cycle, but does not force the relay off between runs or while disabled.
+Manual switch changes are respected until the next automatic event: a manual
+off during a run lasts until the next scheduled cycle; a manual on between runs
+is not turned off until the next cycle ends. A manually started relay can remain
+on while hot water is off or the controller is Away. Automatic runs are stopped
+if they become ineligible. Eligibility
 requires the hot-water entity's `status.state_status.state` to be `On` and
 the controller's `status.system_mode_status.mode` to be a recognised mode
 other than Away. This includes scheduled-on periods and on overrides, not
@@ -107,15 +113,17 @@ simply the water-heater entity's `auto` mode. In custom-window mode, a
 following-schedule state must also be within the daily window; the status
 sensor reports `outside_schedule` otherwise. Check the attributes in
 **Developer tools > States** for custom Evohome integrations. Unknown,
-unavailable, or missing status stops cycling and triggers an attempt to turn
-the relay off. Changes made at the controller may be delayed by Evohome's
+unavailable, or missing status stops cycling and triggers an attempt to stop an
+active automatic run. Changes made at the controller may be delayed by Evohome's
 cloud polling.
 
 This feature is for convenience, not Legionella control. Confirm an appropriate
 circulation strategy and electrical installation with qualified professionals.
 Home Assistant cannot guarantee an off command reaches a disconnected relay,
-or run its timer during an outage: configure an independent device-side
-maximum-on timer or other suitable hardware safeguard. If a switch command
+or run its timer during an outage. After a restart it cannot distinguish a
+manually started relay from one left on by a previous automatic run. Configure
+an independent device-side maximum-on timer or other suitable hardware
+safeguard. If a switch command
 fails, the integration logs the error and retries while it remains loaded.
 Home Assistant's recorded entity IDs should be updated in the pump settings
 if the selected entities are renamed.

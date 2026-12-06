@@ -414,6 +414,63 @@ class CirculationPumpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_off"))
         await pump.async_stop()
 
+    async def test_manual_switch_changes_are_respected_until_next_cycle(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        await pump.async_start()
+        self.states["switch.pump"].state = "off"
+        count = self.service.call_count
+        await pump._reconcile()
+        self.assertEqual(self.service.call_count, count)
+        self.assertEqual(self.states["switch.pump"].state, "off")
+
+        pump._end = 0
+        await pump._reconcile()
+        self.states["switch.pump"].state = "on"
+        count = self.service.call_count
+        await pump._reconcile()
+        self.assertEqual(self.service.call_count, count)
+        self.assertEqual(self.states["switch.pump"].state, "on")
+
+        pump._next_start = 0
+        await pump._reconcile()
+        self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_on"))
+        pump._end = 0
+        await pump._reconcile()
+        self.assertEqual(self.states["switch.pump"].state, "off")
+        await pump.async_stop()
+
+    async def test_manual_on_is_not_forced_off_when_idle_or_disabled(self):
+        self.config["enabled"] = False
+        pump = self.module.CirculationPump(self.hass, self.config)
+        self.states["switch.pump"].state = "on"
+        await pump.async_start()
+        self.service.assert_not_called()
+        self.assertEqual(self.states["switch.pump"].state, "on")
+        await pump.async_stop()
+        self.service.assert_not_called()
+
+        self.config["enabled"] = True
+        self.states["water_heater.home"].attributes["status"]["state_status"]["state"] = "Off"
+        pump = self.module.CirculationPump(self.hass, self.config)
+        await pump.async_start()
+        self.service.assert_not_called()
+        self.assertEqual(self.states["switch.pump"].state, "on")
+        await pump.async_stop()
+        self.service.assert_not_called()
+
+    async def test_disabling_stops_automatic_run_but_allows_manual_on(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        await pump.async_start()
+        self.config["enabled"] = False
+        await pump._reconcile()
+        self.assertEqual(self.states["switch.pump"].state, "off")
+        self.states["switch.pump"].state = "on"
+        count = self.service.call_count
+        await pump._reconcile()
+        self.assertEqual(self.service.call_count, count)
+        await pump.async_stop()
+        self.assertEqual(self.states["switch.pump"].state, "on")
+
     async def test_custom_window_boundaries_override_and_away(self):
         self.config.update(schedule_mode="custom", window_start="06:00:00", window_end="22:00:00")
         current = [datetime(2026, 12, 6, 5, 59)]
