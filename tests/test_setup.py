@@ -1,6 +1,7 @@
 """Focused tests for Evohome Plus registration without a Home Assistant install."""
 
 import asyncio
+from datetime import datetime
 import importlib.util
 from pathlib import Path
 import sys
@@ -200,6 +201,8 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         voluptuous.Schema = lambda value: value
         module = types.ModuleType("homeassistant")
         module.config_entries = types.SimpleNamespace(ConfigFlow=FakeFlow, OptionsFlow=FakeOptionsFlow)
+        data_entry_flow = types.ModuleType("homeassistant.data_entry_flow")
+        data_entry_flow.section = lambda schema, **kwargs: types.SimpleNamespace(schema=schema)
         helpers = types.ModuleType("homeassistant.helpers")
         helpers.selector = types.SimpleNamespace(
             NumberSelector=lambda config: config,
@@ -210,6 +213,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             BooleanSelector=lambda: bool,
             SelectSelector=lambda config: config,
             SelectSelectorConfig=lambda **kwargs: kwargs,
+            TimeSelector=lambda: "time_selector",
         )
         package = types.ModuleType("evohome_plus_flow_test")
         package.__path__ = [str(INTEGRATION)]
@@ -217,6 +221,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         flow_module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {
             "homeassistant": module, "homeassistant.helpers": helpers, "voluptuous": voluptuous,
+            "homeassistant.data_entry_flow": data_entry_flow,
             "evohome_plus_flow_test": package,
         }):
             spec.loader.exec_module(flow_module)
@@ -227,38 +232,89 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         flow.entries = [object()]
         self.assertEqual((await flow.async_step_user())["reason"], "already_configured")
         options = flow.async_get_options_flow(types.SimpleNamespace(options={}))
-        form = await options.async_step_off_temperature()
+        form = await options.async_step_init()
         self.assertEqual(form["data_schema"]["off_temperature"]["step"], 0.5)
         self.assertEqual(form["data_schema"]["off_temperature"]["min"], 5)
         self.assertEqual(form["data_schema"]["off_temperature"]["max"], 10)
         for value in (4, 10.5, 7.1, float("nan")):
             self.assertEqual(
-                (await options.async_step_off_temperature({"off_temperature": value}))["errors"]["base"],
+                (await options.async_step_init({"off_temperature": value}))["errors"]["base"],
                 "invalid_temperature",
             )
-        self.assertEqual((await options.async_step_off_temperature({"off_temperature": 10}))["data"]["off_temperature"], 10)
+        self.assertEqual((await options.async_step_init({"off_temperature": 10}))["data"]["off_temperature"], 10)
 
         config = {"name": "Home", "water_heater": "water_heater.home", "controller": "climate.home",
                   "relay": "switch.pump", "run_minutes": 5, "interval_minutes": 60, "enabled": True}
-        self.assertEqual((await options.async_step_init())["menu_options"], ["off_temperature", "add_pump"])
-        self.assertEqual((await options.async_step_add_pump())["step_id"], "pump")
+        options = flow.async_get_options_flow(types.SimpleNamespace(options={"off_temperature": 5}))
+        form = await options.async_step_init({"off_temperature": 7, "add_pump": True})
+        self.assertEqual(form["step_id"], "add_pump")
+        self.assertLess(list(form["data_schema"]).index("controller"), list(form["data_schema"]).index("water_heater"))
         for invalid in ({**config, "interval_minutes": 5}, {**config, "run_minutes": 0}):
-            self.assertEqual((await options.async_step_pump(invalid))["errors"]["base"], "invalid_pump")
-        result = await options.async_step_pump(config)
-        pumps = result["data"]["circulation_pumps"]
+            self.assertEqual((await options.async_step_add_pump(invalid))["errors"]["base"], "invalid_pump")
+        form = await options.async_step_add_pump(config)
+        self.assertEqual(form["step_id"], "init")
+        self.assertEqual(options._entry.options, {"off_temperature": 5})
+        pumps = options._draft["circulation_pumps"]
         first_id = next(iter(pumps))
-        options._entry.options = {"off_temperature": 7, "circulation_pumps": pumps}
         self.assertEqual((await options.async_step_add_pump(config))["errors"]["base"], "duplicate_relay")
         second = {**config, "name": "Other", "water_heater": "water_heater.other", "relay": "switch.other"}
-        result = await options.async_step_add_pump(second)
-        pumps = result["data"]["circulation_pumps"]
+        form = await options.async_step_add_pump(second)
+        pumps = options._draft["circulation_pumps"]
         self.assertEqual(len(pumps), 2)
-        options._entry.options = result["data"]
-        await options.async_step_edit_pump({"pump": first_id})
-        result = await options.async_step_pump({**config, "run_minutes": 10})
+        sections = options._sections()
+        first_title, second_title = sections
+        self.assertEqual(first_title, "Pump 1: Home")
+        self.assertEqual(second_title, "Pump 2: Other")
+        self.assertLess(
+            list(form["data_schema"][first_title].schema).index("Evohome system controller"),
+            list(form["data_schema"][first_title].schema).index("Evohome hot-water entity"),
+        )
+        def display(pump):
+            return {label: pump.get(key, flow_module._PUMP_DEFAULTS.get(key))
+                    for key, label in flow_module._PUMP_LABELS.items()}
+
+        inputs = {
+            "off_temperature": 7, first_title: {**display(config), "Run for (minutes)": 10},
+            second_title: display(second), "add_pump": False,
+        }
+        duplicate = {**inputs, second_title: {**display(second), "Pump relay": "switch.pump"}}
+        self.assertEqual((await options.async_step_init(duplicate))["errors"]["base"], "duplicate_relay")
+        invalid = {**inputs, first_title: {**display(config), "Run for (minutes)": 60}}
+        self.assertEqual((await options.async_step_init(invalid))["errors"]["base"], "invalid_pump")
+        result = await options.async_step_init(inputs)
         self.assertEqual(result["data"]["circulation_pumps"][first_id]["run_minutes"], 10)
-        options._entry.options = result["data"]
-        await options.async_step_remove_pump({"pump": first_id})
+        self.assertEqual(len(result["data"]["circulation_pumps"]), 2)
+        self.assertEqual(result["data"]["off_temperature"], 7)
+        custom = {**config, "schedule_mode": "custom", "window_start": "22:00", "window_end": "06:00"}
+        new_options = flow.async_get_options_flow(types.SimpleNamespace(options={}))
+        await new_options.async_step_init({"off_temperature": 5, "add_pump": True})
+        self.assertEqual((await new_options.async_step_add_pump(custom))["step_id"], "init")
+        self.assertEqual(next(iter(new_options._draft["circulation_pumps"].values()))["window_end"], "06:00:00")
+        title = next(iter(new_options._sections()))
+        custom_input = {"off_temperature": 5, title: display(custom), "add_pump": False}
+        custom_result = await new_options.async_step_init(custom_input)
+        custom_pump = next(iter(custom_result["data"]["circulation_pumps"].values()))
+        self.assertEqual((custom_pump["schedule_mode"], custom_pump["window_start"], custom_pump["window_end"]),
+                         ("custom", "22:00:00", "06:00:00"))
+        for invalid in (
+            {**custom, "window_end": "22:00"},
+            {**custom, "window_end": "25:00"},
+            {**custom, "window_end": "06:00:30"},
+        ):
+            self.assertEqual((await new_options.async_step_add_pump(invalid))["errors"]["base"], "invalid_pump")
+        self.assertEqual(options._entry.options, {"off_temperature": 5})
+
+        saved = result["data"]
+        options = flow.async_get_options_flow(types.SimpleNamespace(options=saved))
+        titles = list(options._sections())
+        removal = {
+            "off_temperature": 7, titles[0]: {**display(config), "Remove pump": True},
+            titles[1]: display(second), "add_pump": False,
+        }
+        confirm = await options.async_step_init(removal)
+        self.assertEqual(confirm["step_id"], "confirm_remove")
+        self.assertEqual(confirm["description_placeholders"]["pumps"], "Home")
+        self.assertEqual(len(saved["circulation_pumps"]), 2)
         result = await options.async_step_confirm_remove({})
         self.assertEqual(len(result["data"]["circulation_pumps"]), 1)
         self.assertEqual(result["data"]["off_temperature"], 7)
@@ -275,6 +331,11 @@ def load_pump():
     event = types.ModuleType("homeassistant.helpers.event")
     event.async_call_later = Mock(return_value=Mock())
     event.async_track_state_change_event = Mock(return_value=Mock())
+    event.async_track_time_change = Mock(return_value=Mock())
+    dt = types.ModuleType("homeassistant.util.dt")
+    dt.now = datetime.now
+    util = types.ModuleType("homeassistant.util")
+    util.dt = dt
     package = types.ModuleType("evohome_plus_pump_test")
     package.__path__ = [str(INTEGRATION)]
     spec = importlib.util.spec_from_file_location("evohome_plus_pump_test.pump", INTEGRATION / "pump.py")
@@ -286,6 +347,8 @@ def load_pump():
         "homeassistant.exceptions": exceptions,
         "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
         "homeassistant.helpers.event": event,
+        "homeassistant.util": util,
+        "homeassistant.util.dt": dt,
         "evohome_plus_pump_test": package,
     }):
         spec.loader.exec_module(module)
@@ -349,6 +412,48 @@ class CirculationPumpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pump.status, "source_unavailable")
         self.assertEqual(self.service.call_args.args[:2], ("switch", "turn_off"))
         await pump.async_stop()
+
+    async def test_custom_window_boundaries_override_and_away(self):
+        self.config.update(schedule_mode="custom", window_start="06:00:00", window_end="22:00:00")
+        current = [datetime(2026, 12, 6, 5, 59)]
+        self.module.dt_util.now = lambda: current[0]
+        pump = self.module.CirculationPump(self.hass, self.config)
+        await pump.async_start()
+        self.assertEqual(pump.status, "outside_schedule")
+        self.service.assert_not_called()
+        self.module.async_track_time_change.assert_called_once()
+        current[0] = datetime(2026, 12, 6, 6, 0)
+        self.module.async_track_time_change.call_args.args[1](current[0])
+        await asyncio.sleep(0)
+        self.assertEqual(pump.status, "running")
+        current[0] = datetime(2026, 12, 6, 22, 0)
+        await pump._reconcile()
+        self.assertEqual(pump.status, "outside_schedule")
+        self.assertEqual(self.states["switch.pump"].state, "off")
+        self.states["water_heater.home"].attributes["status"]["state_status"]["mode"] = "TemporaryOverride"
+        await pump._reconcile()
+        self.assertEqual(pump.status, "running")
+        self.states["climate.home"].attributes["status"]["system_mode_status"]["mode"] = "Away"
+        await pump._reconcile()
+        self.assertEqual(pump.status, "away")
+        self.assertEqual(self.states["switch.pump"].state, "off")
+        await pump.async_stop()
+        self.module.async_track_time_change.return_value.assert_called_once()
+
+    async def test_overnight_and_unknown_override(self):
+        self.config.update(schedule_mode="custom", window_start="22:00", window_end="06:00")
+        water = self.states["water_heater.home"]
+        for hour, expected in ((21, False), (22, True), (0, True), (5, True), (6, False)):
+            self.assertEqual(self.module.within_window(
+                self.config, water, datetime(2026, 12, 6, hour)), expected)
+        water.attributes["status"]["state_status"]["mode"] = "unexpected"
+        self.assertFalse(self.module.within_window(self.config, water, datetime(2026, 12, 6, 12)))
+        water.attributes["status"]["state_status"]["mode"] = "PermanentOverride"
+        self.assertTrue(self.module.within_window(self.config, water, datetime(2026, 12, 6, 12)))
+        water.attributes["status"]["state_status"]["state"] = "Off"
+        self.assertFalse(self.module.pump_eligible(water, self.states["climate.home"]))
+        self.assertFalse(self.module.within_window(
+            {**self.config, "schedule_mode": "invalid"}, water, datetime(2026, 12, 6, 12)))
 
     async def test_unavailable_relay_stops_and_retries_failed_off(self):
         pump = self.module.CirculationPump(self.hass, self.config)

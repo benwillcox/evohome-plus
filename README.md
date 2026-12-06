@@ -62,15 +62,23 @@ integration entry, as do the zone sensors and circulation-pump controls.
 
 ### Hot-water circulation pumps
 
-Open **Settings > Devices & services > Evohome Plus > Configure** and select
-**Add circulation pump**. For each property, choose its Evohome hot-water
-entity, its Evohome system controller, and the pump relay's `switch` entity.
+Open **Settings > Devices & services > Evohome Plus > Configure** to edit the
+off temperature and existing pumps together. To add a pump, select
+**Add circulation pump** and submit, fill in its details, then submit the
+settings form to save. For each property, choose its Evohome system controller,
+its Evohome hot-water entity, and the pump relay's `switch` entity.
 Give it a name and set the run duration and start-to-start interval in whole
 minutes (for example, 5 minutes every 60 minutes). The interval must exceed
-the run time. Add as many separate pumps as needed; a relay can belong to
-only one pump configuration. Edit, disable, or remove pumps from the same
-configuration menu. Removing or disabling a configuration attempts to turn
-its relay off.
+the run time. Choose the **Evohome hot-water schedule** or a **custom daily
+window** with start and end times in whole minutes; a custom window can cross
+midnight. In either mode, hot water must be on and the controller must not be
+Away. An on/boost override bypasses the custom window, but an off override
+does not. Existing pump configurations continue to follow the hot-water
+schedule. Add as many separate pumps as needed; a relay can belong to
+only one pump configuration. Expand a pump's section to edit, disable, or mark
+it for removal. Removal requires confirmation. Closing the dialog discards
+unsaved changes. Removing or disabling a configuration attempts to turn its
+relay off.
 
 Each pump also has a status sensor explaining whether it is running, waiting,
 disabled, blocked by the hot-water or system state, or reporting a switch
@@ -82,7 +90,9 @@ the selected interval. The relay is turned off between runs. Eligibility
 requires the hot-water entity's `status.state_status.state` to be `On` and
 the controller's `status.system_mode_status.mode` to be a recognised mode
 other than Away. This includes scheduled-on periods and on overrides, not
-simply the water-heater entity's `auto` mode. Check the attributes in
+simply the water-heater entity's `auto` mode. In custom-window mode, a
+following-schedule state must also be within the daily window; the status
+sensor reports `outside_schedule` otherwise. Check the attributes in
 **Developer tools > States** for custom Evohome integrations. Unknown,
 unavailable, or missing status stops cycling and triggers an attempt to turn
 the relay off. Changes made at the controller may be delayed by Evohome's

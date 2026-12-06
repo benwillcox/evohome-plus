@@ -1,12 +1,34 @@
 """UI setup for Evohome Plus."""
 
+from datetime import time
 from uuid import uuid4
 
 from homeassistant import config_entries
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 import voluptuous as vol
 
 from .const import DEFAULT_OFF_TEMPERATURE, OFF_TEMPERATURE, PUMPS
+
+# Dynamic section names cannot use static Home Assistant translation keys.
+_PUMP_LABELS = {
+    "name": "Name",
+    "controller": "Evohome system controller",
+    "water_heater": "Evohome hot-water entity",
+    "relay": "Pump relay",
+    "run_minutes": "Run for (minutes)",
+    "interval_minutes": "Start-to-start interval (minutes)",
+    "schedule_mode": "Operating window",
+    "window_start": "Custom window start",
+    "window_end": "Custom window end",
+    "enabled": "Enabled",
+}
+
+_PUMP_DEFAULTS = {
+    "schedule_mode": "hot_water",
+    "window_start": "06:00:00",
+    "window_end": "22:00:00",
+}
 
 
 def _temperature(value):
@@ -37,126 +59,158 @@ class EvohomePlusConfigFlow(config_entries.ConfigFlow, domain="evohome_plus"):
 class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
     def __init__(self, config_entry):
         self._entry = config_entry
-        self._selected = None
+        self._draft = {
+            **config_entry.options,
+            PUMPS: {key: dict(pump) for key, pump in config_entry.options.get(PUMPS, {}).items()},
+        }
+        self._removed = []
+
+    @staticmethod
+    def _number(minimum, maximum, step=1, unit="min"):
+        return selector.NumberSelector(selector.NumberSelectorConfig(
+            min=minimum, max=maximum, step=step, mode=selector.NumberSelectorMode.BOX,
+            unit_of_measurement=unit,
+        ))
+
+    @staticmethod
+    def _pump_values(values, labels):
+        return {key: values.get(label, _PUMP_DEFAULTS.get(key)) for key, label in labels.items()}
+
+    @staticmethod
+    def _validate_pump(values):
+        run = float(values["run_minutes"])
+        interval = float(values["interval_minutes"])
+        if not (run.is_integer() and interval.is_integer() and 1 <= run < interval <= 1440):
+            raise ValueError
+        if not isinstance(values["name"], str) or not values["name"].strip():
+            raise ValueError
+        if not isinstance(values["enabled"], bool):
+            raise ValueError
+        for key, domain in (("controller", "climate."), ("water_heater", "water_heater."), ("relay", "switch.")):
+            if not isinstance(values[key], str) or not values[key].startswith(domain):
+                raise ValueError
+        mode = values.get("schedule_mode", "hot_water")
+        if mode not in ("hot_water", "custom"):
+            raise ValueError
+        start = time.fromisoformat(values.get("window_start", _PUMP_DEFAULTS["window_start"]))
+        end = time.fromisoformat(values.get("window_end", _PUMP_DEFAULTS["window_end"]))
+        if start.tzinfo is not None or end.tzinfo is not None or start.second or end.second or start.microsecond or end.microsecond or start == end:
+            raise ValueError
+        return {**values, "name": values["name"].strip(),
+                "run_minutes": int(run), "interval_minutes": int(interval),
+                "schedule_mode": mode, "window_start": start.isoformat(),
+                "window_end": end.isoformat()}
+
+    @staticmethod
+    def _pump_schema(values, labels, remove=False):
+        def required(key, default=None):
+            if key in values:
+                return vol.Required(labels[key], default=values[key])
+            if default is not None:
+                return vol.Required(labels[key], default=default)
+            return vol.Required(labels[key])
+
+        schema = {
+            required("name", ""): str,
+            required("controller"): selector.EntitySelector(selector.EntitySelectorConfig(domain="climate")),
+            required("water_heater"): selector.EntitySelector(selector.EntitySelectorConfig(domain="water_heater")),
+            required("relay"): selector.EntitySelector(selector.EntitySelectorConfig(domain="switch")),
+            required("run_minutes", 5): EvohomePlusOptionsFlow._number(1, 1439),
+            required("interval_minutes", 60): EvohomePlusOptionsFlow._number(1, 1440),
+            required("schedule_mode", "hot_water"): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[
+                    {"value": "hot_water", "label": "Evohome hot-water schedule"},
+                    {"value": "custom", "label": "Custom daily window"},
+                ]
+            )),
+            required("window_start", _PUMP_DEFAULTS["window_start"]): selector.TimeSelector(),
+            required("window_end", _PUMP_DEFAULTS["window_end"]): selector.TimeSelector(),
+            required("enabled", True): selector.BooleanSelector(),
+        }
+        if remove:
+            schema[vol.Required("Remove pump", default=values.get("Remove pump", False))] = selector.BooleanSelector()
+        return vol.Schema(schema)
+
+    def _sections(self):
+        return {
+            f"Pump {index}: {pump['name']}": key
+            for index, (key, pump) in enumerate(self._draft[PUMPS].items(), 1)
+        }
 
     async def async_step_init(self, user_input=None):
-        steps = ["off_temperature", "add_pump"]
-        if self._entry.options.get(PUMPS):
-            steps.extend(["edit_pump", "remove_pump"])
-        return self.async_show_menu(step_id="init", menu_options=steps)
-
-    def _save(self, **updates):
-        return self.async_create_entry(title="", data={**self._entry.options, **updates})
-
-    async def async_step_off_temperature(self, user_input=None):
+        sections = self._sections()
         errors = {}
         if user_input is not None:
             try:
                 temperature = _temperature(user_input[OFF_TEMPERATURE])
-            except (vol.Invalid, TypeError, ValueError):
+            except (KeyError, vol.Invalid, TypeError, ValueError):
                 errors["base"] = "invalid_temperature"
             else:
-                return self._save(**{OFF_TEMPERATURE: temperature})
-        return self.async_show_form(
-            step_id="off_temperature",
-            data_schema=vol.Schema({
-                vol.Required(
-                    OFF_TEMPERATURE,
-                    default=self._entry.options.get(
-                        OFF_TEMPERATURE, DEFAULT_OFF_TEMPERATURE
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=5, max=10, step=0.5, mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="°C",
-                    )
-                )
-            }),
-            errors=errors,
-        )
+                pumps = {}
+                removed = []
+                try:
+                    for title, key in sections.items():
+                        values = user_input[title]
+                        if values.get("Remove pump", False):
+                            removed.append(self._draft[PUMPS][key]["name"])
+                            continue
+                        pump = self._validate_pump(self._pump_values(values, _PUMP_LABELS))
+                        pumps[key] = {**self._draft[PUMPS][key], **pump}
+                    if len({pump["relay"] for pump in pumps.values()}) != len(pumps):
+                        errors["base"] = "duplicate_relay"
+                except (KeyError, TypeError, ValueError):
+                    errors["base"] = "invalid_pump"
+                if not errors:
+                    self._draft[OFF_TEMPERATURE] = temperature
+                    self._draft[PUMPS] = pumps
+                    self._removed.extend(removed)
+                    if user_input.get("add_pump", False):
+                        return await self.async_step_add_pump()
+                    if self._removed:
+                        return await self.async_step_confirm_remove()
+                    return self.async_create_entry(title="", data=self._draft)
 
-    async def async_step_add_pump(self, user_input=None):
-        self._selected = None
-        return await self.async_step_pump(user_input)
-
-    async def _select_pump(self, step_id, user_input):
-        pumps = self._entry.options.get(PUMPS, {})
-        if user_input is not None:
-            if user_input.get("pump") not in pumps:
-                return self.async_show_form(
-                    step_id=step_id, data_schema=self._pump_selection(pumps),
-                    errors={"base": "pump_not_found"},
-                )
-            self._selected = user_input["pump"]
-            if step_id == "edit_pump":
-                return await self.async_step_pump()
-            return await self.async_step_confirm_remove()
-        return self.async_show_form(step_id=step_id, data_schema=self._pump_selection(pumps))
-
-    def _pump_selection(self, pumps):
-        return vol.Schema({
-            vol.Required("pump"): selector.SelectSelector(selector.SelectSelectorConfig(
-                options=[{"value": key, "label": pump["name"]} for key, pump in pumps.items()]
-            ))
-        })
-
-    async def async_step_edit_pump(self, user_input=None):
-        return await self._select_pump("edit_pump", user_input)
-
-    async def async_step_remove_pump(self, user_input=None):
-        return await self._select_pump("remove_pump", user_input)
+        values = user_input or {}
+        schema = {
+            vol.Required(OFF_TEMPERATURE, default=values.get(
+                OFF_TEMPERATURE, self._draft.get(OFF_TEMPERATURE, DEFAULT_OFF_TEMPERATURE)
+            )): self._number(5, 10, 0.5, "°C"),
+        }
+        for title, key in sections.items():
+            pump = self._draft[PUMPS][key]
+            entered = values.get(title, {})
+            defaults = {
+                name: entered.get(label, pump.get(name, _PUMP_DEFAULTS.get(name)))
+                for name, label in _PUMP_LABELS.items()
+            }
+            defaults["Remove pump"] = entered.get("Remove pump", False)
+            schema[vol.Required(title)] = section(self._pump_schema(defaults, _PUMP_LABELS, True))
+        schema[vol.Required("add_pump", default=values.get("add_pump", False))] = selector.BooleanSelector()
+        return self.async_show_form(step_id="init", data_schema=vol.Schema(schema), errors=errors)
 
     async def async_step_confirm_remove(self, user_input=None):
         if user_input is not None:
-            pumps = dict(self._entry.options.get(PUMPS, {}))
-            pumps.pop(self._selected)
-            return self._save(**{PUMPS: pumps})
-        return self.async_show_form(step_id="confirm_remove", data_schema=vol.Schema({}))
+            return self.async_create_entry(title="", data=self._draft)
+        return self.async_show_form(
+            step_id="confirm_remove", data_schema=vol.Schema({}),
+            description_placeholders={"pumps": ", ".join(self._removed)},
+        )
 
-    async def async_step_pump(self, user_input=None):
-        pumps = dict(self._entry.options.get(PUMPS, {}))
-        existing = pumps.get(self._selected, {})
+    async def async_step_add_pump(self, user_input=None):
         errors = {}
         if user_input is not None:
             try:
-                run = float(user_input["run_minutes"])
-                interval = float(user_input["interval_minutes"])
-                if not (run.is_integer() and interval.is_integer() and 1 <= run < interval <= 1440):
-                    raise ValueError
-                if not user_input["name"].strip():
-                    raise ValueError
-                if not isinstance(user_input["enabled"], bool):
-                    raise ValueError
-                for key, domain in (("water_heater", "water_heater."), ("controller", "climate."), ("relay", "switch.")):
-                    if not user_input[key].startswith(domain):
-                        raise ValueError
+                pump = self._validate_pump(user_input)
             except (KeyError, TypeError, ValueError):
                 errors["base"] = "invalid_pump"
             else:
-                if any(pump["relay"] == user_input["relay"] for key, pump in pumps.items()
-                       if key != self._selected):
+                if any(existing["relay"] == pump["relay"] for existing in self._draft[PUMPS].values()):
                     errors["base"] = "duplicate_relay"
                 else:
-                    pumps[self._selected or uuid4().hex] = {
-                        **user_input, "name": user_input["name"].strip(),
-                        "run_minutes": int(run), "interval_minutes": int(interval),
-                    }
-                    return self._save(**{PUMPS: pumps})
-        values = {**existing, **(user_input or {})}
-        number = lambda maximum: selector.NumberSelector(selector.NumberSelectorConfig(
-            min=1, max=maximum, step=1, mode=selector.NumberSelectorMode.BOX,
-            unit_of_measurement="min",
-        ))
-        schema = {
-            vol.Required("name", default=values.get("name", "")): str,
-            vol.Required("water_heater", **({"default": values["water_heater"]} if "water_heater" in values else {})):
-                selector.EntitySelector(selector.EntitySelectorConfig(domain="water_heater")),
-            vol.Required("controller", **({"default": values["controller"]} if "controller" in values else {})):
-                selector.EntitySelector(selector.EntitySelectorConfig(domain="climate")),
-            vol.Required("relay", **({"default": values["relay"]} if "relay" in values else {})):
-                selector.EntitySelector(selector.EntitySelectorConfig(domain="switch")),
-            vol.Required("run_minutes", default=values.get("run_minutes", 5)): number(1439),
-            vol.Required("interval_minutes", default=values.get("interval_minutes", 60)): number(1440),
-            vol.Required("enabled", default=values.get("enabled", True)): selector.BooleanSelector(),
-        }
-        return self.async_show_form(step_id="pump", data_schema=vol.Schema(schema), errors=errors)
+                    self._draft[PUMPS][uuid4().hex] = pump
+                    return await self.async_step_init()
+        labels = {key: key for key in _PUMP_LABELS}
+        return self.async_show_form(
+            step_id="add_pump", data_schema=self._pump_schema(user_input or {}, labels),
+            errors=errors,
+        )

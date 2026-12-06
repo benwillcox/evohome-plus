@@ -14,54 +14,45 @@
     "step": {
       "init": {
         "title": "Evohome Plus settings",
-        "menu_options": {
-          "off_temperature": "Zone off temperature",
-          "add_pump": "Add circulation pump",
-          "edit_pump": "Edit circulation pump",
-          "remove_pump": "Remove circulation pump"
-        }
-      },
-      "off_temperature": {
-        "title": "Zone off temperature",
-        "description": "Set the shared frost-protection temperature used by the Evohome Plus zone card.",
+        "description": "Edit settings and pumps together. To add a pump, select Add circulation pump and submit; return here to save all changes.",
         "data": {
-          "off_temperature": "Off temperature (°C)"
+          "off_temperature": "Off temperature (°C)",
+          "add_pump": "Add circulation pump"
         },
         "data_description": {
           "off_temperature": "5–10°C, in 0.5°C steps."
         }
       },
-      "pump": {
-        "title": "Circulation pump",
-        "description": "Choose the hot-water zone, its system controller and the pump relay. The pump runs only when hot water is on and the system is not away.",
+      "add_pump": {
+        "title": "Add circulation pump",
+        "description": "Choose the system controller, its hot-water zone and the pump relay. The pump runs only when hot water is on and the system is not away.",
         "data": {
           "name": "Name",
-          "water_heater": "Evohome hot-water entity",
           "controller": "Evohome system controller",
+          "water_heater": "Evohome hot-water entity",
           "relay": "Pump relay",
           "run_minutes": "Run for (minutes)",
           "interval_minutes": "Start-to-start interval (minutes)",
+          "schedule_mode": "Operating window",
+          "window_start": "Custom window start",
+          "window_end": "Custom window end",
           "enabled": "Enabled"
+        },
+        "data_description": {
+          "schedule_mode": "Choose the hot-water schedule or a custom daily window. An on override bypasses the window.",
+          "window_start": "Used only for a custom window. Choose a whole minute.",
+          "window_end": "Used only for a custom window; overnight windows are supported."
         }
-      },
-      "edit_pump": {
-        "title": "Select a circulation pump to edit",
-        "data": {"pump": "Circulation pump"}
-      },
-      "remove_pump": {
-        "title": "Select a circulation pump to remove",
-        "data": {"pump": "Circulation pump"}
       },
       "confirm_remove": {
         "title": "Remove circulation pump",
-        "description": "The pump relay will be switched off when this configuration is removed."
+        "description": "Remove {pumps}? Their pump relays will be switched off when these changes are saved."
       }
     },
     "error": {
       "invalid_temperature": "Enter a temperature between 5 and 10°C in 0.5°C steps.",
-      "invalid_pump": "Enter a name, valid entities and whole-minute timings; the interval must be longer than the run time.",
-      "duplicate_relay": "This pump relay is already used by another circulation pump.",
-      "pump_not_found": "The selected pump no longer exists."
+      "invalid_pump": "Enter valid entities, whole-minute timings and different window start and end times. The interval must exceed the run time.",
+      "duplicate_relay": "This pump relay is already used by another circulation pump."
     }
   }
 }
