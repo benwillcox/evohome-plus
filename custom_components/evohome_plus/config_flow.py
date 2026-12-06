@@ -102,7 +102,7 @@ class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
                 "window_end": end.isoformat()}
 
     @staticmethod
-    def _pump_schema(values, labels, remove=False):
+    def _pump_schema(values, labels):
         def required(key, default=None):
             if key in values:
                 return vol.Required(labels[key], default=values[key])
@@ -127,13 +127,11 @@ class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
             required("window_end", _PUMP_DEFAULTS["window_end"]): selector.TimeSelector(),
             required("enabled", True): selector.BooleanSelector(),
         }
-        if remove:
-            schema[vol.Required("Remove pump", default=values.get("Remove pump", False))] = selector.BooleanSelector()
         return vol.Schema(schema)
 
     def _sections(self):
         return {
-            f"Pump {index}: {pump['name']}": key
+            f"Hot water circulation pump {index}: {pump['name']}": key
             for index, (key, pump) in enumerate(self._draft[PUMPS].items(), 1)
         }
 
@@ -147,27 +145,25 @@ class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
                 errors["base"] = "invalid_temperature"
             else:
                 pumps = {}
-                removed = []
                 try:
                     for title, key in sections.items():
                         values = user_input[title]
-                        if values.get("Remove pump", False):
-                            removed.append(self._draft[PUMPS][key]["name"])
-                            continue
                         pump = self._validate_pump(self._pump_values(values, _PUMP_LABELS))
                         pumps[key] = {**self._draft[PUMPS][key], **pump}
                     if len({pump["relay"] for pump in pumps.values()}) != len(pumps):
                         errors["base"] = "duplicate_relay"
                 except (KeyError, TypeError, ValueError):
                     errors["base"] = "invalid_pump"
+                action = user_input.get("action")
+                if action not in ("save", "add", "remove") or (action == "remove" and not pumps):
+                    errors["base"] = "invalid_action"
                 if not errors:
                     self._draft[OFF_TEMPERATURE] = temperature
                     self._draft[PUMPS] = pumps
-                    self._removed.extend(removed)
-                    if user_input.get("add_pump", False):
+                    if action == "add":
                         return await self.async_step_add_pump()
-                    if self._removed:
-                        return await self.async_step_confirm_remove()
+                    if action == "remove":
+                        return await self.async_step_remove_pump()
                     return self.async_create_entry(title="", data=self._draft)
 
         values = user_input or {}
@@ -183,10 +179,40 @@ class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
                 name: entered.get(label, pump.get(name, _PUMP_DEFAULTS.get(name)))
                 for name, label in _PUMP_LABELS.items()
             }
-            defaults["Remove pump"] = entered.get("Remove pump", False)
-            schema[vol.Required(title)] = section(self._pump_schema(defaults, _PUMP_LABELS, True))
-        schema[vol.Required("add_pump", default=values.get("add_pump", False))] = selector.BooleanSelector()
+            schema[vol.Required(title)] = section(self._pump_schema(defaults, _PUMP_LABELS))
+        actions = [
+            {"value": "save", "label": "Save settings"},
+            {"value": "add", "label": "Add hot water circulation pump"},
+        ]
+        if sections:
+            actions.append({"value": "remove", "label": "Remove hot water circulation pump"})
+        schema[vol.Required("action", default=values.get("action", "save"))] = selector.SelectSelector(
+            selector.SelectSelectorConfig(options=actions)
+        )
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema), errors=errors)
+
+    async def async_step_remove_pump(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            key = user_input.get("pump")
+            if key not in self._draft[PUMPS]:
+                errors["base"] = "invalid_pump_selection"
+            else:
+                self._removed = [self._draft[PUMPS].pop(key)["name"]]
+                return await self.async_step_confirm_remove()
+        options = [
+            {"value": key, "label": f"{pump['name']} ({pump['relay']})"}
+            for key, pump in self._draft[PUMPS].items()
+        ]
+        return self.async_show_form(
+            step_id="remove_pump",
+            data_schema=vol.Schema({
+                vol.Required("pump"): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=options)
+                )
+            }),
+            errors=errors,
+        )
 
     async def async_step_confirm_remove(self, user_input=None):
         if user_input is not None:

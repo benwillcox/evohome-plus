@@ -63,9 +63,10 @@ integration entry, as do the zone sensors and circulation-pump controls.
 ### Hot-water circulation pumps
 
 Open **Settings > Devices & services > Evohome Plus > Configure** to edit the
-off temperature and existing pumps together. To add a pump, select
-**Add circulation pump** and submit, fill in its details, then submit the
-settings form to save. For each property, choose its Evohome system controller,
+off temperature and existing pumps together. Choose **Save settings** under
+**Action** and submit to save edits. To add a pump, choose **Add hot water
+circulation pump** and submit, fill in its details, then save the settings form.
+For each property, choose its Evohome system controller,
 its Evohome hot-water entity, and the pump relay's `switch` entity.
 Give it a name and set the run duration and start-to-start interval in whole
 minutes (for example, 5 minutes every 60 minutes). The interval must exceed
@@ -75,10 +76,11 @@ midnight. In either mode, hot water must be on and the controller must not be
 Away. An on/boost override bypasses the custom window, but an off override
 does not. Existing pump configurations continue to follow the hot-water
 schedule. Add as many separate pumps as needed; a relay can belong to
-only one pump configuration. Expand a pump's section to edit, disable, or mark
-it for removal. Removal requires confirmation. Closing the dialog discards
-unsaved changes. Removing or disabling a configuration attempts to stop an
-automatic run.
+only one pump configuration. Expand a pump's section to edit or disable it.
+To remove one, choose **Remove hot water circulation pump** under **Action**,
+submit, select the pump, and confirm. Confirmation also saves other edits.
+Closing the dialog discards unsaved changes. Removing or disabling a
+configuration attempts to stop an automatic run.
 
 Each pump also has a status sensor explaining whether it is running, waiting,
 disabled, blocked by the hot-water or system state, or reporting a switch
@@ -88,14 +90,10 @@ If the pump does not run, find **[pump name] circulation pump status** in
 **Developer tools > States**. The state shows the reason (`hot_water_off`,
 `away`, `outside_schedule`, `source_unavailable`, `unknown`,
 `relay_unavailable`, `switch_error`, `waiting`, `disabled`, or `running`).
-Its attributes show the reported hot-water state and mode, system mode,
-actual relay state, selected window, last command, last error, last check,
-and next scheduled action. `running` means the integration requested a run;
-compare `relay_state` to confirm that the switch actually reports `on`.
+`running` means the integration requested a run; check the selected switch
+entity to confirm it actually reports `on`.
 If Home Assistant accepted a command but the relay remains off, check the
-switch integration, hardware, and any device-side auto-off timer. For further
-detail enable debug logging for `custom_components.evohome_plus.pump` in
-Home Assistant's logger configuration.
+switch integration, hardware, and any device-side auto-off timer.
 
 The first cycle starts immediately when enabled and eligible, including after
 a Home Assistant restart or configuration change. Subsequent cycles start at

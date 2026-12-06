@@ -14,17 +14,17 @@
     "step": {
       "init": {
         "title": "Evohome Plus settings",
-        "description": "Edit settings and pumps together. To add a pump, select Add circulation pump and submit; return here to save all changes.",
+        "description": "Edit settings, choose an action, then submit. Adding a hot water circulation pump returns here so you can save all changes.",
         "data": {
           "off_temperature": "Off temperature (°C)",
-          "add_pump": "Add circulation pump"
+          "action": "Action"
         },
         "data_description": {
           "off_temperature": "5–10°C, in 0.5°C steps."
         }
       },
       "add_pump": {
-        "title": "Add circulation pump",
+        "title": "Add hot water circulation pump",
         "description": "Choose the system controller, its hot-water zone and the pump relay. The pump runs only when hot water is on and the system is not away.",
         "data": {
           "name": "Name",
@@ -44,15 +44,24 @@
           "window_end": "Used only for a custom window; overnight windows are supported."
         }
       },
+      "remove_pump": {
+        "title": "Remove hot water circulation pump",
+        "description": "Select the hot water circulation pump to remove.",
+        "data": {
+          "pump": "Hot water circulation pump"
+        }
+      },
       "confirm_remove": {
-        "title": "Remove circulation pump",
-        "description": "Remove {pumps}? Their pump relays will be switched off when these changes are saved."
+        "title": "Remove hot water circulation pump",
+        "description": "Remove {pumps}? Any active automatic run will be stopped when these changes are saved. All other changes will also be saved."
       }
     },
     "error": {
       "invalid_temperature": "Enter a temperature between 5 and 10°C in 0.5°C steps.",
       "invalid_pump": "Enter valid entities, whole-minute timings and different window start and end times. The interval must exceed the run time.",
-      "duplicate_relay": "This pump relay is already used by another circulation pump."
+      "duplicate_relay": "This pump relay is already used by another hot water circulation pump.",
+      "invalid_action": "Select an available action.",
+      "invalid_pump_selection": "Select a configured hot water circulation pump."
     }
   }
 }

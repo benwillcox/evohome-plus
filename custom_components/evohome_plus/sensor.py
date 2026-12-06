@@ -36,7 +36,6 @@ class CirculationPumpStatusSensor(SensorEntity):
             "pump_relay": self._pump.config["relay"],
             "water_heater": self._pump.config["water_heater"],
             "controller": self._pump.config["controller"],
-            **self._pump.diagnostics,
         }
 
     async def async_added_to_hass(self):
