@@ -84,6 +84,19 @@ Each pump also has a status sensor explaining whether it is running, waiting,
 disabled, blocked by the hot-water or system state, or reporting a switch
 error. Its attributes identify the selected entities.
 
+If the pump does not run, find **[pump name] circulation pump status** in
+**Developer tools > States**. The state shows the reason (`hot_water_off`,
+`away`, `outside_schedule`, `source_unavailable`, `unknown`,
+`relay_unavailable`, `switch_error`, `waiting`, `disabled`, or `running`).
+Its attributes show the reported hot-water state and mode, system mode,
+actual relay state, selected window, last command, last error, last check,
+and next scheduled action. `running` means the integration requested a run;
+compare `relay_state` to confirm that the switch actually reports `on`.
+If Home Assistant accepted a command but the relay remains off, check the
+switch integration, hardware, and any device-side auto-off timer. For further
+detail enable debug logging for `custom_components.evohome_plus.pump` in
+Home Assistant's logger configuration.
+
 The first cycle starts immediately when enabled and eligible, including after
 a Home Assistant restart or configuration change. Subsequent cycles start at
 the selected interval. The relay is turned off between runs. Eligibility

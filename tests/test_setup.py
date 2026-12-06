@@ -1,7 +1,7 @@
 """Focused tests for Evohome Plus registration without a Home Assistant install."""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import importlib.util
 from pathlib import Path
 import sys
@@ -334,6 +334,7 @@ def load_pump():
     event.async_track_time_change = Mock(return_value=Mock())
     dt = types.ModuleType("homeassistant.util.dt")
     dt.now = datetime.now
+    dt.utcnow = lambda: datetime.now(timezone.utc)
     util = types.ModuleType("homeassistant.util")
     util.dt = dt
     package = types.ModuleType("evohome_plus_pump_test")
@@ -531,6 +532,41 @@ class CirculationPumpTests(unittest.IsolatedAsyncioTestCase):
         self.service.side_effect = None
         await pump.async_stop()
 
+    async def test_diagnostics_show_reported_values_and_relay_mismatch(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        self.service.side_effect = None
+        await pump.async_start()
+        details = pump.diagnostics
+        self.assertEqual(pump.status, "running")
+        self.assertEqual(details["relay_state"], "off")
+        self.assertEqual(details["last_command"], "turn_on")
+        self.assertEqual(details["hot_water_state"], "On")
+        self.assertEqual(details["hot_water_mode"], "FollowSchedule")
+        self.assertEqual(details["system_mode"], "Auto")
+        self.assertEqual(details["water_heater_state"], "auto")
+        self.assertIsNotNone(details["last_reconciled"])
+        self.assertIsNotNone(details["next_action"])
+        self.states["water_heater.home"].attributes["status"] = {}
+        await pump._reconcile()
+        self.assertEqual(pump.status, "source_unavailable")
+        self.assertIsNone(pump.diagnostics["hot_water_state"])
+        self.assertEqual(pump.diagnostics["system_mode"], "Auto")
+        await pump.async_stop()
+
+    async def test_diagnostics_preserve_on_error_after_successful_cleanup(self):
+        pump = self.module.CirculationPump(self.hass, self.config)
+        async def service(domain, action, data, blocking):
+            if action == "turn_on":
+                raise self.module.test_error("relay rejected on")
+        self.service.side_effect = service
+        with self.assertLogs(self.module._LOGGER, level="ERROR"):
+            await pump.async_start()
+        self.assertEqual(pump.status, "switch_error")
+        self.assertEqual(pump.diagnostics["last_command"], "turn_off")
+        self.assertEqual(pump.diagnostics["last_error_command"], "turn_on")
+        self.assertEqual(pump.diagnostics["last_error"], "relay rejected on")
+        await pump.async_stop()
+
 
 def load_sensors(platform="sensor"):
     class SensorEntity:
@@ -622,13 +658,14 @@ class OffTemperatureTests(unittest.IsolatedAsyncioTestCase):
         pump = types.SimpleNamespace(
             config={"name": "Home", "relay": "switch.pump", "water_heater": "water_heater.home",
                     "controller": "climate.home"},
-            status="waiting", update_status=None,
+            status="waiting", update_status=None, diagnostics={"relay_state": "off"},
         )
         sensor = module.CirculationPumpStatusSensor("pump1", pump)
         sensor.writes = 0
         await sensor.async_added_to_hass()
         self.assertEqual(sensor.native_value, "waiting")
         self.assertEqual(sensor.extra_state_attributes["pump_relay"], "switch.pump")
+        self.assertEqual(sensor.extra_state_attributes["relay_state"], "off")
         pump.status = "running"
         pump.update_status()
         self.assertEqual(sensor.native_value, "running")

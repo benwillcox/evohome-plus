@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Mapping
-from datetime import time
+from datetime import time, timedelta
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
@@ -87,6 +87,11 @@ class CirculationPump:
         self._end = None
         self._closed = False
         self._error = False
+        self._last_command = None
+        self._last_error = None
+        self._last_error_command = None
+        self._last_reconciled = None
+        self._next_action = None
         self.update_status = None
         mode = config.get("schedule_mode", "hot_water")
         if mode not in ("hot_water", "custom") or (mode == "custom" and not _window_times(config)):
@@ -124,6 +129,34 @@ class CirculationPump:
             return "relay_unavailable"
         return "running" if self._running else "waiting"
 
+    @property
+    def diagnostics(self):
+        """Report the inputs and commands used to make the current decision."""
+        water = self.hass.states.get(self.config["water_heater"])
+        controller = self.hass.states.get(self.config["controller"])
+        relay = self.hass.states.get(self.config["relay"])
+        water_status = _status(water, "state_status")
+        system_status = _status(controller, "system_mode_status")
+        return {
+            "enabled": self.config["enabled"],
+            "water_heater_state": water.state if water else None,
+            "hot_water_state": water_status.get("state") if water_status else None,
+            "hot_water_mode": water_status.get("mode") if water_status else None,
+            "controller_state": controller.state if controller else None,
+            "system_mode": system_status.get("mode") if system_status else None,
+            "relay_state": relay.state if relay else None,
+            "schedule_mode": self.config.get("schedule_mode", "hot_water"),
+            "window_start": self.config.get("window_start"),
+            "window_end": self.config.get("window_end"),
+            "run_minutes": self.config["run_minutes"],
+            "interval_minutes": self.config["interval_minutes"],
+            "last_command": self._last_command,
+            "last_error": self._last_error,
+            "last_error_command": self._last_error_command,
+            "last_reconciled": self._last_reconciled.isoformat() if self._last_reconciled else None,
+            "next_action": self._next_action.isoformat() if self._next_action else None,
+        }
+
     async def async_start(self):
         self._cancel_listener = async_track_state_change_event(
             self.hass,
@@ -141,31 +174,42 @@ class CirculationPump:
     @callback
     def _timer_fired(self, now):
         self._cancel_timer = None
+        self._next_action = None
         self.hass.async_create_task(self._reconcile())
 
     def _schedule(self, seconds):
         if self._cancel_timer is not None:
             self._cancel_timer()
-        self._cancel_timer = async_call_later(self.hass, max(0, seconds), self._timer_fired)
+        delay = max(0, seconds)
+        self._next_action = dt_util.utcnow() + timedelta(seconds=delay)
+        self._cancel_timer = async_call_later(self.hass, delay, self._timer_fired)
 
     async def _switch(self, on):
+        self._last_command = "turn_on" if on else "turn_off"
         try:
             await self.hass.services.async_call(
-                "switch", "turn_on" if on else "turn_off",
+                "switch", self._last_command,
                 {"entity_id": self.config["relay"]}, blocking=True,
             )
         except HomeAssistantError as err:
             self._error = True
+            self._last_error = str(err)
+            self._last_error_command = self._last_command
             _LOGGER.error("Circulation pump %s could not turn %s %s: %s",
                           self.config["name"], self.config["relay"], "on" if on else "off", err)
             return False
         self._error = False
+        self._last_error = None
+        self._last_error_command = None
         return True
 
     async def _reconcile(self):
         try:
             await self._reconcile_locked()
         finally:
+            self._last_reconciled = dt_util.utcnow()
+            _LOGGER.debug("Circulation pump %s: %s; inputs: %s",
+                          self.config["name"], self.status, self.diagnostics)
             if self.update_status is not None:
                 self.update_status()
 
@@ -176,6 +220,7 @@ class CirculationPump:
             if self._cancel_timer is not None:
                 self._cancel_timer()
                 self._cancel_timer = None
+                self._next_action = None
             now = asyncio.get_running_loop().time()
             relay = self.hass.states.get(self.config["relay"])
             hot_water = self.hass.states.get(self.config["water_heater"])
@@ -206,9 +251,13 @@ class CirculationPump:
                 self._running = True
                 self._end = 0
                 if not await self._switch(True):
+                    on_error = self._last_error
                     if await self._switch(False):
                         self._running = False
                     self._error = True
+                    if self._last_error is None:
+                        self._last_error = on_error
+                        self._last_error_command = "turn_on"
                     self._schedule(30)
                     return
                 now = asyncio.get_running_loop().time()
@@ -230,6 +279,7 @@ class CirculationPump:
             if self._cancel_timer is not None:
                 self._cancel_timer()
                 self._cancel_timer = None
+                self._next_action = None
             relay = self.hass.states.get(self.config["relay"])
             if self._running or relay is None or relay.state != "off":
                 await self._switch(False)
