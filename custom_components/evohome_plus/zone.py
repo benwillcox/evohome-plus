@@ -69,3 +69,39 @@ def zone_temperature(state, entity_id, attribute):
         _LOGGER.warning("Invalid %s for %s: %r", attribute, entity_id, value)
         return None
     return temperature
+
+
+def active_faults(state):
+    """Return reported fault types, or None when fault data is unknown."""
+    if state is None or state.state in ("unknown", "unavailable"):
+        return None
+    status = state.attributes.get("status")
+    if not isinstance(status, Mapping):
+        return None
+    fault_lists = [
+        status[key] for key in (
+            "active_faults", "activeFaults", "activeSystemFaults", "active_system_faults"
+        ) if key in status
+    ]
+    if not fault_lists:
+        return None
+    result = []
+    for faults in fault_lists:
+        if not isinstance(faults, (list, tuple)):
+            return None
+        for fault in faults:
+            if not isinstance(fault, Mapping):
+                return None
+            fault_type = fault.get("faultType", fault.get("fault_type"))
+            if not isinstance(fault_type, str) or not fault_type.strip():
+                return None
+            result.append(fault_type)
+    return result
+
+
+def low_battery_faults(state):
+    """Return low-battery faults, or None when the fault data is unknown."""
+    faults = active_faults(state)
+    if faults is None:
+        return None
+    return [fault for fault in faults if "lowbattery" in fault.replace("_", "").lower()]

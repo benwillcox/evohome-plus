@@ -38,6 +38,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
         return ZoneHeatCallSensor(hass, entity_id, unique_id)
 
     zone_helpers.async_setup_zones(hass, entry, async_add_entities, create_sensor, source_key)
+    def create_battery_sensor(hass, entity_id, zone_id):
+        key = source_key(entity_id, zone_id)
+        return ZoneBatterySensor(hass, entity_id, f"zone_{key}_low_battery")
+
+    zone_helpers.async_setup_zones(
+        hass, entry, async_add_entities, create_battery_sensor, source_key
+    )
 
 
 class ZoneHeatCallSensor(BinarySensorEntity):
@@ -86,3 +93,29 @@ class ZoneHeatCallSensor(BinarySensorEntity):
     def update_from_source(self):
         if self._added:
             self.async_write_ha_state()
+
+
+class ZoneBatterySensor(ZoneHeatCallSensor):
+    """Expose the battery faults reported for a zone."""
+
+    _attr_device_class = BinarySensorDeviceClass.BATTERY
+
+    @property
+    def name(self):
+        state = self.hass.states.get(self.source_entity_id)
+        zone_name = state.attributes.get("friendly_name") if state else None
+        return f"{zone_name or self.source_entity_id} low battery"
+
+    @property
+    def extra_state_attributes(self):
+        faults = zone_helpers.low_battery_faults(self.hass.states.get(self.source_entity_id))
+        return {
+            "source_entity_id": self.source_entity_id,
+            "evohome_plus_low_battery": True,
+            "fault_types": faults,
+        }
+
+    @property
+    def is_on(self):
+        faults = zone_helpers.low_battery_faults(self.hass.states.get(self.source_entity_id))
+        return None if faults is None else bool(faults)

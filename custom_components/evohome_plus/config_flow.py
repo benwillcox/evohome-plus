@@ -8,7 +8,10 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 import voluptuous as vol
 
-from .const import DEFAULT_OFF_TEMPERATURE, OFF_TEMPERATURE, PUMPS
+from .const import (
+    BATTERY_PERSISTENT, BATTERY_TARGETS, DEFAULT_OFF_TEMPERATURE, HR92_AUTO_RESTORE,
+    HR92_GUARD, OFF_TEMPERATURE, PUMPS,
+)
 
 # Dynamic section names cannot use static Home Assistant translation keys.
 _PUMP_LABELS = {
@@ -135,9 +138,26 @@ class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
             for index, (key, pump) in enumerate(self._draft[PUMPS].items(), 1)
         }
 
+    def _notification_options(self):
+        hass = getattr(self, "hass", None)
+        options = {}
+        if hass is not None:
+            for state in hass.states.async_all("notify"):
+                options[f"entity:{state.entity_id}"] = (
+                    f"{state.attributes.get('friendly_name', state.entity_id)} ({state.entity_id})"
+                )
+            services = hass.services.async_services().get("notify", {})
+            for service in services:
+                if service not in ("notify", "send_message", "persistent_notification", "reload"):
+                    options[f"service:{service}"] = f"notify.{service}"
+        for target in self._draft.get(BATTERY_TARGETS, []):
+            options.setdefault(target, f"{target} (unavailable)")
+        return [{"value": key, "label": label} for key, label in sorted(options.items())]
+
     async def async_step_init(self, user_input=None):
         sections = self._sections()
         errors = {}
+        notification_options = self._notification_options()
         if user_input is not None:
             try:
                 temperature = _temperature(user_input[OFF_TEMPERATURE])
@@ -157,9 +177,28 @@ class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
                 action = user_input.get("action")
                 if action not in ("save", "add", "remove") or (action == "remove" and not pumps):
                     errors["base"] = "invalid_action"
+                targets = user_input.get(BATTERY_TARGETS, [])
+                persistent = user_input.get(BATTERY_PERSISTENT, False)
+                guard = user_input.get(HR92_GUARD, False)
+                auto_restore = user_input.get(HR92_AUTO_RESTORE, False)
+                allowed = {option["value"] for option in notification_options}
+                if (not isinstance(targets, list) or
+                        any(not isinstance(target, str) or target not in allowed for target in targets) or
+                        len(set(targets)) != len(targets) or not isinstance(persistent, bool)):
+                    errors["base"] = "invalid_notification"
+                elif not isinstance(guard, bool) or not isinstance(auto_restore, bool):
+                    errors["base"] = "invalid_guard"
+                elif auto_restore and not guard:
+                    errors["base"] = "guard_disabled"
+                elif guard and not targets and not persistent:
+                    errors["base"] = "guard_needs_notification"
                 if not errors:
                     self._draft[OFF_TEMPERATURE] = temperature
                     self._draft[PUMPS] = pumps
+                    self._draft[BATTERY_TARGETS] = targets
+                    self._draft[BATTERY_PERSISTENT] = persistent
+                    self._draft[HR92_GUARD] = guard
+                    self._draft[HR92_AUTO_RESTORE] = auto_restore
                     if action == "add":
                         return await self.async_step_add_pump()
                     if action == "remove":
@@ -171,6 +210,20 @@ class EvohomePlusOptionsFlow(config_entries.OptionsFlow):
             vol.Required(OFF_TEMPERATURE, default=values.get(
                 OFF_TEMPERATURE, self._draft.get(OFF_TEMPERATURE, DEFAULT_OFF_TEMPERATURE)
             )): self._number(5, 10, 0.5, "°C"),
+            vol.Required(BATTERY_TARGETS, default=values.get(
+                BATTERY_TARGETS, self._draft.get(BATTERY_TARGETS, [])
+            )): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=notification_options, multiple=True,
+            )),
+            vol.Required(BATTERY_PERSISTENT, default=values.get(
+                BATTERY_PERSISTENT, self._draft.get(BATTERY_PERSISTENT, False)
+            )): selector.BooleanSelector(),
+            vol.Required(HR92_GUARD, default=values.get(
+                HR92_GUARD, self._draft.get(HR92_GUARD, False)
+            )): selector.BooleanSelector(),
+            vol.Required(HR92_AUTO_RESTORE, default=values.get(
+                HR92_AUTO_RESTORE, self._draft.get(HR92_AUTO_RESTORE, False)
+            )): selector.BooleanSelector(),
         }
         for title, key in sections.items():
             pump = self._draft[PUMPS][key]

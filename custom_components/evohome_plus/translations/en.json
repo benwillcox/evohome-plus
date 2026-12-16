@@ -17,10 +17,18 @@
         "description": "Edit settings, choose an action, then submit. Adding a hot water circulation pump returns here so you can save all changes.",
         "data": {
           "off_temperature": "Off temperature (°C)",
+          "battery_notify_targets": "Send fault notifications to:",
+          "battery_persistent_notification": "Show fault notifications in Home Assistant",
+          "hr92_reset_guard": "Alert me about possible radiator valve resets",
+          "hr92_auto_restore": "Automatically return the zone to its schedule",
           "action": "Action"
         },
         "data_description": {
-          "off_temperature": "5–10°C, in 0.5°C steps."
+          "off_temperature": "5–10°C, in 0.5°C steps.",
+          "battery_notify_targets": "Choose phones or other destinations for fault and HR92 reset notifications.",
+          "battery_persistent_notification": "Show fault and HR92 reset alerts in Home Assistant's Notifications panel.",
+          "hr92_reset_guard": "Notify me if a zone unexpectedly changes to 20°C. Select at least one notification destination above.",
+          "hr92_auto_restore": "After a possible reset, check the zone and try to return it to its schedule. An intentional change to 20°C may also be cleared."
         }
       },
       "add_pump": {
@@ -61,7 +69,11 @@
       "invalid_pump": "Enter valid entities, whole-minute timings and different window start and end times. The interval must exceed the run time.",
       "duplicate_relay": "This pump relay is already used by another hot water circulation pump.",
       "invalid_action": "Select an available action.",
-      "invalid_pump_selection": "Select a configured hot water circulation pump."
+      "invalid_pump_selection": "Select a configured hot water circulation pump.",
+      "invalid_notification": "Select valid notification destinations.",
+      "invalid_guard": "Choose valid HR92 reset guard settings.",
+      "guard_disabled": "Enable HR92 reset detection before enabling automatic restoration.",
+      "guard_needs_notification": "Select a notification destination or enable Home Assistant notifications for the HR92 reset guard."
     }
   }
 }

@@ -62,6 +62,28 @@ def load_integration():
 
 
 class SetupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hr92_guard_starts_and_stops_with_entry(self):
+        integration = load_integration()
+        guard = types.SimpleNamespace(async_start=AsyncMock(), async_stop=AsyncMock())
+        guard_module = types.ModuleType("evohome_plus_test.hr92_guard")
+        guard_module.HR92ResetGuard = Mock(return_value=guard)
+        entry = types.SimpleNamespace(
+            options={"hr92_reset_guard": True}, entry_id="test",
+            async_on_unload=Mock(), add_update_listener=Mock(),
+        )
+        hass = types.SimpleNamespace(
+            data={}, services=types.SimpleNamespace(async_register=Mock(), async_remove=Mock()),
+            config_entries=types.SimpleNamespace(
+                async_forward_entry_setups=AsyncMock(), async_unload_platforms=AsyncMock(return_value=True),
+            ),
+        )
+        await integration.async_setup(hass, {})
+        with patch.dict(sys.modules, {"evohome_plus_test.hr92_guard": guard_module}):
+            await integration.async_setup_entry(hass, entry)
+        guard.async_start.assert_awaited_once()
+        await integration.async_unload_entry(hass, entry)
+        guard.async_stop.assert_awaited_once()
+
     async def test_pumps_start_reload_and_stop_with_entry(self):
         integration = load_integration()
         pump = types.SimpleNamespace(async_start=AsyncMock(), async_stop=AsyncMock())
@@ -242,6 +264,50 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
                 "invalid_temperature",
             )
         self.assertEqual((await options.async_step_init({"off_temperature": 10, "action": "save"}))["data"]["off_temperature"], 10)
+
+        options = flow.async_get_options_flow(types.SimpleNamespace(options={}))
+        options.hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(async_all=lambda domain: [
+                types.SimpleNamespace(entity_id="notify.tablet", attributes={"friendly_name": "Tablet"})
+            ]),
+            services=types.SimpleNamespace(async_services=lambda: {
+                "notify": {"mobile_app_phone": object(), "send_message": object()}
+            }),
+        )
+        form = await options.async_step_init()
+        targets = form["data_schema"]["battery_notify_targets"]["options"]
+        self.assertEqual([target["value"] for target in targets],
+                         ["entity:notify.tablet", "service:mobile_app_phone"])
+        result = await options.async_step_init({
+            "off_temperature": 5, "action": "save",
+            "battery_notify_targets": ["service:mobile_app_phone"],
+            "battery_persistent_notification": True,
+        })
+        self.assertEqual(result["data"]["battery_notify_targets"], ["service:mobile_app_phone"])
+        self.assertTrue(result["data"]["battery_persistent_notification"])
+        invalid = await options.async_step_init({
+            "off_temperature": 5, "action": "save",
+            "battery_notify_targets": ["service:not_a_destination"],
+        })
+        self.assertEqual(invalid["errors"]["base"], "invalid_notification")
+        guard_input = {"off_temperature": 5, "action": "save", "hr92_reset_guard": True}
+        self.assertEqual((await options.async_step_init(guard_input))["errors"]["base"],
+                         "guard_needs_notification")
+        self.assertEqual((await options.async_step_init({
+            "off_temperature": 5, "action": "save", "hr92_auto_restore": True,
+        }))["errors"]["base"], "guard_disabled")
+        result = await options.async_step_init({
+            **guard_input, "hr92_auto_restore": True,
+            "battery_notify_targets": ["service:mobile_app_phone"],
+        })
+        self.assertTrue(result["data"]["hr92_reset_guard"])
+        self.assertTrue(result["data"]["hr92_auto_restore"])
+        persistent_guard = flow.async_get_options_flow(types.SimpleNamespace(options={}))
+        result = await persistent_guard.async_step_init({
+            **guard_input, "battery_persistent_notification": True,
+        })
+        self.assertTrue(result["data"]["hr92_reset_guard"])
+        self.assertFalse(result["data"]["hr92_auto_restore"])
 
         config = {"name": "Home", "water_heater": "water_heater.home", "controller": "climate.home",
                   "relay": "switch.pump", "run_minutes": 5, "interval_minutes": 60, "enabled": True}
@@ -635,7 +701,7 @@ def load_sensors(platform="sensor"):
     sensor.SensorStateClass = types.SimpleNamespace(MEASUREMENT="measurement")
     binary_sensor = types.ModuleType("homeassistant.components.binary_sensor")
     binary_sensor.BinarySensorEntity = SensorEntity
-    binary_sensor.BinarySensorDeviceClass = types.SimpleNamespace(HEAT="heat")
+    binary_sensor.BinarySensorDeviceClass = types.SimpleNamespace(HEAT="heat", BATTERY="battery")
     const = types.ModuleType("homeassistant.const")
     const.UnitOfTemperature = types.SimpleNamespace(CELSIUS="°C")
     const.STATE_UNAVAILABLE = "unavailable"
@@ -829,7 +895,9 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         )
         entry = types.SimpleNamespace(async_on_unload=Mock())
         added = []
-        await module.async_setup_entry(hass, entry, added.extend)
+        await module.async_setup_entry(hass, entry, lambda entities: added.extend(
+            entity for entity in entities if entity._attr_device_class == "heat"
+        ))
         self.assertEqual(len(added), 1)
         sensor = added[0]
         self.assertEqual(sensor._attr_unique_id, "zone_registry_source1_heat_call")
@@ -839,7 +907,7 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(sensor.is_on)
         sensor.writes = 0
         await sensor.async_added_to_hass()
-        changed = module.zone_helpers.async_track_state_change_filtered.call_args.args[2]
+        changed = module.zone_helpers.async_track_state_change_filtered.call_args_list[0].args[2]
         zone.attributes["current_temperature"] = 20
         changed(types.SimpleNamespace(data={"entity_id": zone.entity_id, "new_state": zone}))
         self.assertFalse(sensor.is_on)
@@ -870,9 +938,7 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         changed(types.SimpleNamespace(data={"entity_id": renamed.entity_id, "new_state": None}))
         self.assertFalse(sensor.available)
         self.assertIsNone(sensor.is_on)
-        entry.async_on_unload.assert_called_once_with(
-            module.zone_helpers.async_track_state_change_filtered.return_value.async_remove
-        )
+        self.assertEqual(entry.async_on_unload.call_count, 2)
 
     async def test_missing_and_invalid_temperatures_are_unknown(self):
         module = load_sensors("binary_sensor")
@@ -916,7 +982,9 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         )
         entry = types.SimpleNamespace(async_on_unload=Mock())
         added = []
-        await module.async_setup_entry(hass, entry, added.extend)
+        await module.async_setup_entry(hass, entry, lambda entities: added.extend(
+            entity for entity in entities if entity._attr_device_class == "heat"
+        ))
         self.assertEqual(len(added), 2)
         self.assertEqual(added[0]._attr_unique_id, "zone_registry_first_heat_call")
         self.assertEqual(added[1]._attr_unique_id, "zone_registry_second_heat_call")
@@ -933,7 +1001,7 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         for sensor in added:
             sensor.writes = 0
             await sensor.async_added_to_hass()
-        changed = module.zone_helpers.async_track_state_change_filtered.call_args.args[2]
+        changed = module.zone_helpers.async_track_state_change_filtered.call_args_list[0].args[2]
         second.attributes["current_temperature"] = 18
         changed(types.SimpleNamespace(data={"entity_id": second.entity_id, "new_state": second}))
         self.assertTrue(added[1].is_on)
@@ -944,7 +1012,9 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         )
         states = {second.entity_id: second, first.entity_id: first}
         reloaded = []
-        await module.async_setup_entry(hass, entry, reloaded.extend)
+        await module.async_setup_entry(hass, entry, lambda entities: reloaded.extend(
+            entity for entity in entities if entity._attr_device_class == "heat"
+        ))
         self.assertEqual(
             {sensor.source_entity_id: sensor._attr_unique_id for sensor in reloaded},
             {"climate.office": "zone_registry_first_heat_call",
@@ -964,10 +1034,12 @@ class ZoneHeatCallTests(unittest.IsolatedAsyncioTestCase):
         entry = types.SimpleNamespace(async_on_unload=Mock())
         added = []
         with self.assertLogs(module._LOGGER, level="WARNING"):
-            await module.async_setup_entry(hass, entry, added.extend)
+            await module.async_setup_entry(hass, entry, lambda entities: added.extend(
+                entity for entity in entities if entity._attr_device_class == "heat"
+            ))
         self.assertEqual(added, [])
         module.test_registry.sources[zone.entity_id] = "source1"
-        changed = module.zone_helpers.async_track_state_change_filtered.call_args.args[2]
+        changed = module.zone_helpers.async_track_state_change_filtered.call_args_list[0].args[2]
         changed(types.SimpleNamespace(data={"entity_id": zone.entity_id, "new_state": zone}))
         self.assertEqual(len(added), 1)
         self.assertTrue(added[0].is_on)

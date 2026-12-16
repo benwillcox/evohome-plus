@@ -21,7 +21,7 @@ from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, PUMPS
+from .const import BATTERY_PERSISTENT, BATTERY_TARGETS, DOMAIN, HR92_GUARD, PUMPS
 from .pump import CirculationPump
 
 _LOGGER = logging.getLogger(__name__)
@@ -415,6 +415,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor", "binary_sensor"])
     for pump in pumps.values():
         await pump.async_start()
+    if BATTERY_TARGETS in entry.options or BATTERY_PERSISTENT in entry.options:
+        from .battery import BatteryNotifications
+
+        notifier = BatteryNotifications(hass, entry)
+        await notifier.async_start()
+        hass.data[DOMAIN]["battery_notifier"] = notifier
+    if entry.options.get(HR92_GUARD, False):
+        from .hr92_guard import HR92ResetGuard
+
+        guard = HR92ResetGuard(hass, entry)
+        await guard.async_start()
+        hass.data[DOMAIN]["hr92_guard"] = guard
     entry.async_on_unload(entry.add_update_listener(_reload_entry))
     return True
 
@@ -427,6 +439,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Remove actions unless YAML configuration still requires them."""
     if not await hass.config_entries.async_unload_platforms(entry, ["sensor", "binary_sensor"]):
         return False
+    guard = hass.data[DOMAIN].pop("hr92_guard", None)
+    if guard is not None:
+        await guard.async_stop()
+    notifier = hass.data[DOMAIN].pop("battery_notifier", None)
+    if notifier is not None:
+        await notifier.async_stop()
     for pump in hass.data[DOMAIN].pop("pumps", {}).values():
         await pump.async_stop()
     if not hass.data[DOMAIN]["yaml"]:

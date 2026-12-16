@@ -13,6 +13,7 @@ for dashboard controls and the visual schedule editor.
   long-term statistics.
 - Expose a binary sensor for each zone indicating when its temperature is
   below its target.
+- Show zone low-battery warnings and optionally notify you about Evohome faults.
 - Optionally cycle hot-water circulation pumps while their Evohome hot water
   is on and the system is not away.
 
@@ -58,103 +59,86 @@ responsible for connecting to Honeywell.
 
 Alternatively, add `evohome_plus:` to `configuration.yaml` and restart Home
 Assistant for schedule actions. The off-temperature setting requires the UI
-integration entry, as do the zone sensors and circulation-pump controls.
+integration entry, as do the zone sensors, fault notifications and
+circulation-pump controls.
 
 ### Hot-water circulation pumps
 
-Open **Settings > Devices & services > Evohome Plus > Configure** to edit the
-off temperature and existing pumps together. Choose **Save settings** under
-**Action** and submit to save edits. To add a pump, choose **Add hot water
-circulation pump** and submit, fill in its details, then save the settings form.
-For each property, choose its Evohome system controller,
-its Evohome hot-water entity, and the pump relay's `switch` entity.
-Give it a name and set the run duration and start-to-start interval in whole
-minutes (for example, 5 minutes every 60 minutes). The interval must exceed
-the run time. Choose the **Evohome hot-water schedule** or a **custom daily
-window** with start and end times in whole minutes; a custom window can cross
-midnight. In either mode, hot water must be on and the controller must not be
-Away. An on/boost override bypasses the custom window, but an off override
-does not. Existing pump configurations continue to follow the hot-water
-schedule. Add as many separate pumps as needed; a relay can belong to
-only one pump configuration. Expand a pump's section to edit or disable it.
-To remove one, choose **Remove hot water circulation pump** under **Action**,
-submit, select the pump, and confirm. Confirmation also saves other edits.
-Closing the dialog discards unsaved changes. Removing or disabling a
-configuration attempts to stop an automatic run.
+Open **Settings > Devices & services > Evohome Plus > Configure** and choose
+**Add hot water circulation pump**. Select the Evohome controller, hot-water
+entity and pump relay switch, then set a name, run duration and start-to-start
+interval. For example, run for 5 minutes every 60 minutes. The interval must
+be longer than the run duration.
 
-Each pump also has a status sensor explaining whether it is running, waiting,
-disabled, blocked by the hot-water or system state, or reporting a switch
-error. Its attributes identify the selected entities.
+Choose the Evohome hot-water schedule or a custom daily window, which can cross
+midnight. The pump runs only while hot water is on and the system is not Away.
+A hot-water on/boost override bypasses a custom window. Each relay can belong
+to one pump configuration.
 
-If the pump does not run, find **[pump name] circulation pump status** in
-**Developer tools > States**. The state shows the reason (`hot_water_off`,
-`away`, `outside_schedule`, `source_unavailable`, `unknown`,
-`relay_unavailable`, `switch_error`, `waiting`, `disabled`, or `running`).
-`running` means the integration requested a run; check the selected switch
-entity to confirm it actually reports `on`.
-If Home Assistant accepted a command but the relay remains off, check the
-switch integration, hardware, and any device-side auto-off timer.
+Save the settings form to apply changes. Use the same screen to edit, disable
+or remove pumps. Each pump has a status sensor. The first cycle starts
+immediately when eligible, including after a restart. Manual switch changes
+last until the next automatic event; a manually started pump may remain on
+when hot water is off or the system is Away.
 
-The first cycle starts immediately when enabled and eligible, including after
-a Home Assistant restart or configuration change. Subsequent cycles start at
-the selected interval. The integration turns off its automatic run at the end
-of each cycle, but does not force the relay off between runs or while disabled.
-Manual switch changes are respected until the next automatic event: a manual
-off during a run lasts until the next scheduled cycle; a manual on between runs
-is not turned off until the next cycle ends. A manually started relay can remain
-on while hot water is off or the controller is Away. Automatic runs are stopped
-if they become ineligible. Eligibility
-requires the hot-water entity's `status.state_status.state` to be `On` and
-the controller's `status.system_mode_status.mode` to be a recognised mode
-other than Away. This includes scheduled-on periods and on overrides, not
-simply the water-heater entity's `auto` mode. In custom-window mode, a
-following-schedule state must also be within the daily window; the status
-sensor reports `outside_schedule` otherwise. Check the attributes in
-**Developer tools > States** for custom Evohome integrations. Unknown,
-unavailable, or missing status stops cycling and triggers an attempt to stop an
-active automatic run. Changes made at the controller may be delayed by Evohome's
-cloud polling.
-
-This feature is for convenience, not Legionella control. Confirm an appropriate
-circulation strategy and electrical installation with qualified professionals.
-Home Assistant cannot guarantee an off command reaches a disconnected relay,
-or run its timer during an outage. After a restart it cannot distinguish a
-manually started relay from one left on by a previous automatic run. Configure
-an independent device-side maximum-on timer or other suitable hardware
-safeguard. If a switch command
-fails, the integration logs the error and retries while it remains loaded.
-Home Assistant's recorded entity IDs should be updated in the pump settings
-if the selected entities are renamed.
+This feature is for convenience, not Legionella control. Consult qualified
+professionals about the circulation strategy and installation. Home Assistant
+cannot guarantee an off command reaches a disconnected relay or run its timer
+during an outage. Configure an independent device-side maximum-on timer or
+other suitable hardware safeguard.
 
 ### Zone temperature sensors
 
-Evohome Plus creates a temperature sensor for each recognised Evohome climate
-zone, including zones that appear after startup. The sensor mirrors the
-zone's current temperature and has a stable unique ID, temperature device
-class, unit and measurement state class for long-term statistics. It uses
-the existing climate entity and does not make additional cloud requests.
-Sensors become unavailable when their source zone is unavailable.
-
-Existing template sensors are not changed or removed. The new sensors start
-their own history; they do not automatically inherit existing statistics.
-Check dashboards and automations before removing any templates.
+Evohome Plus creates a temperature sensor for each recognised zone, so you can
+view its temperature history and long-term statistics in Home Assistant.
+Existing template sensors are not changed, and their history is not transferred
+to the new sensors.
 
 ### Zone heat-call sensors
 
-Each recognised zone also gets a binary sensor that is on when the current
-temperature is below the target, and off when it is equal to or above it.
-This matches a temperature-comparison template: it is an estimate, not a
-direct measurement of valve or boiler demand. The sensor is unknown if either
-temperature is missing or invalid, and unavailable if the climate entity is
-unavailable. It uses the existing climate entity without additional cloud
-requests. Existing templates are not removed automatically.
-Each sensor's name and `source_entity_id` attribute identify its source
-climate entity, including its `_2` suffix where applicable. Copies of the
-same Evohome zone exposed by different integrations have separate heat-call
-sensors. Existing heat-call entity IDs are retained when possible; if multiple
-climate entities represent the same zone, check the source after upgrading.
-Heat-call sensors require their source climate entities to be registered in
-Home Assistant's entity registry.
+Each recognised zone also gets a sensor that turns on when its current
+temperature is below its target. This is an estimate of heating demand, not a
+direct measurement of valve or boiler activity.
+
+### Fault notifications and zone batteries
+
+Evohome Plus provides a low-battery sensor for each recognised zone. The
+companion cards can also show battery and fault warnings.
+
+To receive fault alerts, open **Settings > Devices & services > Evohome Plus >
+Configure** and choose your notification destinations. You can also show alerts
+in Home Assistant's Notifications panel. Phones must first be set up with the
+Home Assistant Companion app. Leave both options empty or off if you don't want
+notifications.
+
+Alerts cover faults reported by Evohome for controllers, zones and hot water,
+including low batteries and communication faults. You'll also be notified
+when a reported fault clears. Missing or unavailable data does not produce a
+separate offline alert. Fault reporting and timing depend on Evohome.
+
+Evohome generally identifies the zone rather than an individual device. If a
+zone has several radiator valves, check the battery symbol on each valve.
+Avoid selecting two notification destinations for the same phone, or running
+another low-battery automation alongside this feature, unless you want
+duplicate alerts.
+
+### HR92 reset guard
+
+The optional HR92 reset guard warns when a zone unexpectedly changes to a
+20°C temporary override. Enable it under **Settings > Devices & services >
+Evohome Plus > Configure** and select at least one notification destination.
+It watches zones from the standard Evohome integration and uses the same
+destinations as fault notifications.
+
+Automatic schedule restoration is a separate option and is off by default. It
+checks the zone again before attempting to clear the override and reports
+whether Home Assistant confirms the zone has returned to its schedule.
+**A deliberate physical adjustment to 20°C can look like a reset and may be
+cleared if automatic restoration is enabled.** Detection and verification can
+be delayed by Evohome's cloud updates.
+
+Disable any existing HR92 reset guard blueprint automation to avoid duplicate
+alerts or competing restoration attempts.
 
 ### Zone off temperature
 
